@@ -1,0 +1,61 @@
+use crate::bits::{
+    cap,
+    preamble,
+    write_frame,
+    ArchiveVersion,
+    Code,
+    Fault,
+    Frame,
+    FrameKind,
+    Limits,
+    Result,
+    PREAMBLE_SIZE,
+};
+use std::io::Write;
+
+pub struct FrameSink<W> {
+    output: W,
+    offset: u64,
+    sequence: u32,
+    limits: Limits,
+    sealed: bool,
+}
+
+impl<W: Write> FrameSink<W> {
+    pub fn start(mut output: W, limits: Limits) -> Result<Self> {
+        if PREAMBLE_SIZE > limits.archive_bytes {
+            return Err(Fault::new(Code::Limit, 0, "archive limit is smaller than the preamble"));
+        }
+        output.write_all(&preamble(ArchiveVersion::V1)).map_err(|error| Fault::io(0, error))?;
+        Ok(Self {
+            output,
+            offset: PREAMBLE_SIZE,
+            sequence: 0,
+            limits,
+            sealed: false,
+        })
+    }
+
+    pub fn append(&mut self, kind: FrameKind, bytes: &[u8]) -> Result<Frame> {
+        if self.sealed || (self.sequence == 0) != (kind == FrameKind::Catalog) {
+            return Err(Fault::new(Code::Layout, self.offset, "invalid frame order"));
+        }
+        let next = self.sequence
+            .checked_add(1)
+            .ok_or_else(|| Fault::new(Code::Limit, self.offset, "frame sequence overflow"))?;
+        cap(next as usize, self.limits.frame_count, self.offset, "frame count")?;
+        let frame = write_frame(&mut self.output, self.offset, kind, next, bytes, &self.limits)?;
+        self.sealed = kind == FrameKind::Directory;
+        self.sequence = frame.sequence;
+        self.offset = frame.next();
+        Ok(frame)
+    }
+
+    pub fn finish(mut self) -> Result<W> {
+        if !self.sealed {
+            return Err(Fault::new(Code::Index, self.offset, "archive has not been sealed"));
+        }
+        self.output.flush().map_err(|error| Fault::io(self.offset, error))?;
+        Ok(self.output)
+    }
+}

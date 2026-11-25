@@ -1,0 +1,11 @@
+[package]
+name = "maskparcel"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Bounded archive engine for grouped sensor quality masks"
+
+[dependencies]
+
+[profile.release]
+overflow-checks = true

@@ -1,0 +1,15 @@
+# Sensor numbers are permanent. Group declaration order defines slots.
+sensor 7 temp
+sensor 3 pressure
+sensor 19 rotation
+group 4 7,3
+group 9 19
+base 50 4 3 PSDPOD
+batch 17 -5 3 3
+data 4 ref:50 PPDPOP 0,11,22,33
+data 9 raw PDO -17
+end
+batch 18 -2 2 2
+data 4 raw ODSP 6
+data 9 rle SP 8
+end
