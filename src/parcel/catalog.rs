@@ -20,7 +20,7 @@ pub struct Catalog {
     assignments: BTreeMap<u16, (u16, usize)>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct CatalogBuilder {
     sensors: BTreeMap<u16, Sensor>,
     names: BTreeSet<String>,
@@ -29,6 +29,10 @@ pub struct CatalogBuilder {
 }
 
 impl CatalogBuilder {
+    pub fn is_empty(&self) -> bool {
+        self.sensors.is_empty() && self.groups.is_empty()
+    }
+
     pub fn sensor(&mut self, id: u16, name: &str, limits: &Limits, offset: u64) -> Result<()> {
         if id == 0 || !valid_name(name) {
             return Err(

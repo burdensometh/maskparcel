@@ -53,8 +53,30 @@ fn parse<T: FromStr>(raw: &str, description: &str, line: usize, offset: u64) -> 
 }
 
 pub fn consume<R: BufRead>(
+    input: R,
+    limits: &Limits,
+    emit: impl FnMut(TextEvent) -> Result<()>
+) -> Result<()> {
+    consume_impl(input, limits, None, emit)
+}
+
+/// Reads the same grammar as [`consume`], but appends to an existing
+/// archive. The catalog is supplied by the archive, declarations in the
+/// text are optional and must agree with it, and no catalog event is
+/// emitted.
+pub fn consume_extension<R: BufRead>(
+    input: R,
+    limits: &Limits,
+    model: &Catalog,
+    emit: impl FnMut(TextEvent) -> Result<()>
+) -> Result<()> {
+    consume_impl(input, limits, Some(model), emit)
+}
+
+fn consume_impl<R: BufRead>(
     mut input: R,
     limits: &Limits,
+    existing: Option<&Catalog>,
     mut emit: impl FnMut(TextEvent) -> Result<()>
 ) -> Result<()> {
     let mut scratch = Vec::new();
@@ -62,7 +84,8 @@ pub fn consume<R: BufRead>(
     let maximum_line = limits.cells.saturating_mul(14).saturating_add(16_384);
     let mut line = 0;
     let mut setup = CatalogBuilder::default();
-    let mut catalog = None;
+    let mut catalog: Option<Catalog> = existing.cloned();
+    let mut declarations_checked = false;
     let mut pending: Option<Pending> = None;
     while next_line(&mut input, &mut scratch, maximum_line, byte_offset)? {
         line += 1;
@@ -87,18 +110,41 @@ pub fn consume<R: BufRead>(
         if args.len() == 6 {
             return Err(input_error(line, origin, "too many fields"));
         }
-        if matches!(directive, "base" | "batch") && catalog.is_none() {
+        if existing.is_none() && matches!(directive, "base" | "batch") && catalog.is_none() {
             let model = mem::take(&mut setup).finish(origin)?;
             emit(TextEvent::Catalog(model.clone()))?;
             catalog = Some(model);
         }
+        if existing.is_some() && !declarations_checked && matches!(directive, "base" | "batch") {
+            let model = existing.expect("checked above");
+            // Compare explicit declarations once, before the first record
+            // that depends on the catalog. A different catalog is refused
+            // rather than merged into the archived one.
+            if !setup.is_empty() {
+                let declared = setup.clone().finish(origin)?;
+                if &declared != model {
+                    return Err(
+                        input_error(
+                            line,
+                            origin,
+                            "declared sensor or group catalog differs from the archived catalog"
+                        )
+                    );
+                }
+            }
+            declarations_checked = true;
+        }
         let offset_of = |field: &str|
             origin + (((field.as_ptr() as usize) - (raw.as_ptr() as usize)) as u64);
         match (directive, args.as_slice()) {
-            ("sensor", [number, name]) if catalog.is_none() => {
+            ("sensor", [number, name])
+                if (existing.is_some() && !declarations_checked) ||
+                    (existing.is_none() && catalog.is_none()) => {
                 setup.sensor(parse(number, "sensor number", line, origin)?, name, limits, origin)?;
             }
-            ("group", [number, members]) if catalog.is_none() => {
+            ("group", [number, members])
+                if (existing.is_some() && !declarations_checked) ||
+                    (existing.is_none() && catalog.is_none()) => {
                 let id = parse(number, "group number", line, origin)?;
                 let mut sensors = Vec::new();
                 for field in members.split(',') {
@@ -202,7 +248,20 @@ pub fn consume<R: BufRead>(
     if pending.is_some() {
         return Err(input_error(line, byte_offset, "end of input inside batch"));
     }
-    if catalog.is_none() {
+    if let Some(model) = existing {
+        if !declarations_checked && !setup.is_empty() {
+            let declared = setup.finish(byte_offset)?;
+            if &declared != model {
+                return Err(
+                    input_error(
+                        line,
+                        byte_offset,
+                        "declared sensor or group catalog differs from the archived catalog"
+                    )
+                );
+            }
+        }
+    } else if catalog.is_none() {
         emit(TextEvent::Catalog(setup.finish(byte_offset)?))?;
     }
     Ok(())

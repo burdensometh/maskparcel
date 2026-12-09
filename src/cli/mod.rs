@@ -17,6 +17,7 @@ pub fn run(values: Vec<String>) -> Result<u8> {
             Ok(0)
         }
         Command::Pack { input, output } => ops::pack(&input, &output, &limits),
+        Command::Append { input, source } => ops::append(&input, &source, &limits),
         Command::Unpack { input, output, keep } => ops::unpack(&input, &output, keep, &limits),
         Command::Reindex { input, output } => ops::reindex(&input, &output, &limits),
         Command::Check { input, details } => ops::check(&input, details, &limits),

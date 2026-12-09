@@ -1,6 +1,6 @@
 use super::{ Directory, Entry };
 use crate::baseline::{ encode_reference, Geometry, Reference };
-use crate::bits::{ cap, Code, Fault, FrameKind, Limits, Result };
+use crate::bits::{ cap, Code, Fault, Frame, FrameKind, Limits, Result };
 use crate::parcel::{ consume, encode_batch, read_batch, Catalog, FrameSink, TextEvent };
 use std::collections::{ BTreeMap, BTreeSet };
 use std::io::{ BufRead, Cursor, Write };
@@ -8,7 +8,7 @@ use std::io::{ BufRead, Cursor, Write };
 pub fn import<R: BufRead, W: Write>(source: R, target: W, limits: &Limits) -> Result<W> {
     let mut importer = ParcelWriter::start(target, limits)?;
     consume(source, limits, |event| importer.event(event))?;
-    importer.finish()
+    importer.finish().map(|(output, _)| output)
 }
 
 pub struct ParcelWriter<'a, W> {
@@ -20,6 +20,7 @@ pub struct ParcelWriter<'a, W> {
     reference_cells: usize,
     batches: BTreeSet<u32>,
     unusable: bool,
+    resumed: bool,
 }
 
 impl<'a, W: Write> ParcelWriter<'a, W> {
@@ -33,14 +34,61 @@ impl<'a, W: Write> ParcelWriter<'a, W> {
             reference_cells: 0,
             batches: BTreeSet::new(),
             unusable: false,
+            resumed: false,
         })
     }
 
-    pub fn finish(mut self) -> Result<W> {
+    /// Continue a writer from the state recovered from a verified archive
+    /// prefix. The sink must already point past the last retained frame, so
+    /// newly written frames keep the existing byte content and numbering.
+    pub fn resume(
+        sink: FrameSink<W>,
+        limits: &'a Limits,
+        catalog: Catalog,
+        directory: Directory,
+        references: BTreeMap<u32, Reference>,
+        batches: BTreeSet<u32>
+    ) -> Result<Self> {
+        cap(references.len(), limits.baselines, 0, "baseline count")?;
+        cap(batches.len(), limits.batches, 0, "batch count")?;
+        let mut reference_cells = 0_usize;
+        for reference in references.values() {
+            reference_cells = reference_cells
+                .checked_add(reference.mask.len())
+                .ok_or_else(|| Fault::new(Code::Bounds, 0, "resident reference cells overflow"))?;
+        }
+        cap(reference_cells, limits.cells.saturating_mul(16), 0, "resident reference cells")?;
+        cap(directory.entries().len(), limits.directory_entries, 0, "directory entries")?;
+        Ok(Self {
+            sink,
+            limits,
+            catalog: Some(catalog),
+            directory,
+            references,
+            reference_cells,
+            batches,
+            unusable: false,
+            resumed: true,
+        })
+    }
+
+    pub fn finish(mut self) -> Result<(W, Frame)> {
         self.ready()?;
         let footer = self.directory.save(self.limits)?;
-        self.sink.append(FrameKind::Directory, &footer)?;
-        self.sink.finish()
+        let frame = self.sink.append(FrameKind::Directory, &footer)?;
+        self.sink.finish().map(|output| (output, frame))
+    }
+
+    pub fn directory_entries(&self) -> usize {
+        self.directory.entries().len()
+    }
+
+    pub fn batch_count(&self) -> usize {
+        self.batches.len()
+    }
+
+    pub fn baseline_count(&self) -> usize {
+        self.references.len()
     }
 
     pub fn event(&mut self, event: TextEvent) -> Result<()> {
@@ -59,9 +107,23 @@ impl<'a, W: Write> ParcelWriter<'a, W> {
 
     fn write_event(&mut self, event: TextEvent) -> Result<()> {
         match event {
-            TextEvent::Catalog(catalog) => {
+            TextEvent::Catalog(catalog) if !self.resumed => {
                 self.sink.append(FrameKind::Catalog, &catalog.write()?)?;
                 self.catalog = Some(catalog);
+            }
+            TextEvent::Catalog(catalog) => {
+                let expected = self.catalog
+                    .as_ref()
+                    .expect("resumed writer has a catalog");
+                if expected != &catalog {
+                    return Err(
+                        Fault::new(
+                            Code::Duplicate,
+                            0,
+                            "an appended batch must reuse the archived catalog"
+                        )
+                    );
+                }
             }
             TextEvent::Reference(reference) => self.reference(reference)?,
             TextEvent::Batch(header, groups) => {

@@ -21,6 +21,28 @@ target/release/maskparcel query round.mpa -5 2 --sensors 7,19
 target/release/maskparcel query round.mpa -5 2 --present --rows 20
 ```
 
+### Append to an existing archive
+
+`append ARCHIVE INPUT` adds batches to an already sealed archive. The existing
+preamble, catalog, baselines and batches are copied byte for byte and keep their
+frame numbers; only the trailing directory frame is dropped and replaced by an
+extended one. As a result the old prefix is unchanged, old directory addresses
+stay valid, and both the old and the new batches remain readable from one
+archive.
+
+```sh
+target/release/maskparcel append round.mpa next.txt
+```
+
+The appended text may repeat `sensor` and `group` declarations, but they must
+equal the archived catalog exactly; they can also be omitted. A new batch may
+declare its own baselines or reference a baseline from an earlier run with
+`ref:NUMBER`. Appending fails, without touching the original file, when a batch
+number is already used, a referenced baseline does not exist or does not match
+the group, width and tick count, or the text ends inside a batch. The archive is
+only replaced after the whole new batch stream has been read and the combined
+directory has been written and synced.
+
 | Text record | Fields | Meaning |
 | --- | --- | --- |
 | `sensor` | number name | Positive u16 and a unique ASCII identifier of up to 48 characters |
@@ -39,6 +61,7 @@ Masks are in tick order, with each tick using the declared sensor order. `P` is 
 - `query ARCHIVE FROM UNTIL` streams TSV rows for a half-open time window. It walks batches by start time and number, then groups by number, then ticks and slots. Overlapping batches keep separate rows with their respective batch numbers. With `--present`, it writes measured rows only. Diagnostics include the original buffer offset and go to stderr. The row ceiling counts emitted rows. A separate work ceiling counts full group geometry before decompression, including cells outside the current query window.
 - `plan ARCHIVE FROM UNTIL` shows the selected spans, projected slots, reference numbers and interval search work without decoding group payloads. `coverage` reports per-sensor planned and decoded cells, each missing category, real measurement extrema and exact sums. It shares the range and row controls with `query`.
 - `manifest ARCHIVE --entries` shows the catalog, batches and entry coordinates. `group ARCHIVE BATCH GROUP` decodes one group's mask and values and prints integrity and quality totals. `dependencies ARCHIVE --baseline ID` shows the consumers of a baseline.
+- `append ARCHIVE INPUT` extends an archive with new batches while preserving the byte content and frame numbers of its existing prefix. See above.
 - `footprint ARCHIVE` accounts for byte usage by codec, group, metadata and value sections using the observed frame and table boundaries.
 - `check ARCHIVE` verifies the frame stream, directory, each baseline including records without consumers, and the replayable groups. Invalid group data stays out of row output. An invalid frame header stops scanning because its length and the next boundary cannot be trusted.
 - `unpack ARCHIVE OUTPUT` reconstructs normalized import text from a verified archive. `--flatten` writes independent groups and omits baseline records. `compare LEFT RIGHT` compares catalog and logical batches by number, reporting the first hundred differences by default.

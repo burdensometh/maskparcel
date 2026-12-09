@@ -4,6 +4,7 @@ mod archive;
 mod compare;
 mod rewrite;
 mod transaction;
+mod append;
 
 pub use archive::{ audit, Audit, AuditStats, BatchSummary, GroupSummary };
 pub use compare::{ compare, Difference, DifferenceKind, Reconciliation };
@@ -11,3 +12,4 @@ pub use rewrite::{ reindex, unpack, ReindexReport };
 pub use transaction::atomic_output;
 pub use slice::{ slice_archive, SliceReport };
 pub use footprint::{ footprint, CodecUsage, Footprint, GroupUsage };
+pub use append::{ append, AppendReport };

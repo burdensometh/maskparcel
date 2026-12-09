@@ -23,4 +23,23 @@ if "$bin" pack "$work/incomplete.txt" "$work/target.mpa"; then
     exit 1
 fi
 cmp "$work/round.mpa" "$work/target.mpa"
+printf 'base 60 4 2 OOOD\nbatch 19 1 3 2\ndata 4 auto SDSP 5\ndata 9 raw PP 9,10\nend\n' >"$work/more.txt"
+cp "$work/round.mpa" "$work/appended.mpa"
+"$bin" append "$work/appended.mpa" "$work/more.txt" >"$work/append.tsv"
+grep -q 'retained-bytes=367' "$work/append.tsv"
+grep -q 'batches=1' "$work/append.tsv"
+head -c 367 "$work/appended.mpa" >"$work/appended-prefix.bin"
+head -c 367 "$work/round.mpa" >"$work/round-prefix.bin"
+cmp "$work/appended-prefix.bin" "$work/round-prefix.bin"
+"$bin" check "$work/appended.mpa" | grep -q 'healthy=6'
+"$bin" query "$work/round.mpa" -5 -1 >"$work/old.tsv"
+"$bin" query "$work/appended.mpa" -5 -1 >"$work/new.tsv"
+cmp "$work/old.tsv" "$work/new.tsv"
+"$bin" dependencies "$work/appended.mpa" --baseline 60 | grep -q "$(printf 'reference\t60\t367')"
+"$bin" query "$work/appended.mpa" 1 2 --rows 10 | grep -q "$(printf '19\t9\t19\tpresent\t9')"
+cp "$work/appended.mpa" "$work/append-target.mpa"
+if "$bin" append "$work/append-target.mpa" "$work/incomplete.txt"; then
+    exit 1
+fi
+cmp "$work/appended.mpa" "$work/append-target.mpa"
 printf 'MaskParcel public smoke passed\n'

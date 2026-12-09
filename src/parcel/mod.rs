@@ -17,6 +17,6 @@ pub use batch::{
 };
 pub use catalog::{ Catalog, CatalogBuilder, Group, Sensor };
 pub use stream::FrameSink;
-pub use text::{ consume, write_text, TextEvent };
+pub use text::{ consume, consume_extension, write_text, TextEvent };
 pub use time::{ Grid, Window };
 pub use work::DecodeWork;

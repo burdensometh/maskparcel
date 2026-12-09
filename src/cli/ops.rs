@@ -2,6 +2,7 @@ use super::display::{ difference, finding, line, maybe, row, tally };
 use maskparcel::bits::{ Code, Fault, Limits, Result };
 use maskparcel::index::{ import, Archive, Finding, Location, QueryOptions };
 use maskparcel::verify::{
+    append as extend_archive,
     atomic_output,
     audit,
     compare as reconcile,
@@ -40,6 +41,30 @@ pub fn pack(input: &str, output: &str, limits: &Limits) -> Result<u8> {
         }
         Ok(())
     })?;
+    Ok(0)
+}
+
+pub fn append(input: &str, source: &str, limits: &Limits) -> Result<u8> {
+    let mut archive = open_archive(input, limits)?;
+    let report = atomic_output(Path::new(input), |writer| {
+        if source == "-" {
+            extend_archive(&mut archive, io::stdin().lock(), writer, limits)
+        } else {
+            extend_archive(&mut archive, BufReader::new(open_file(source)?), writer, limits)
+        }
+    })?;
+    line(
+        &mut io::stdout().lock(),
+        format_args!(
+            "append\tretained-bytes={}\tretained-frames={}\tbatches={}\tbaselines={}\tentries={}\tarchive-bytes={}",
+            report.retained_bytes,
+            report.retained_frames,
+            report.appended_batches,
+            report.appended_baselines,
+            report.directory_entries,
+            report.archive_bytes
+        )
+    )?;
     Ok(0)
 }
 

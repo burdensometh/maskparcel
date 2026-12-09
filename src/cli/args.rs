@@ -9,6 +9,7 @@ pub const HELP: &str =
 MaskParcel archive engine
 
   maskparcel [limits] pack INPUT OUTPUT
+  maskparcel [limits] append ARCHIVE INPUT
   maskparcel [limits] unpack ARCHIVE OUTPUT [--flatten]
   maskparcel [limits] reindex ARCHIVE OUTPUT
   maskparcel [limits] check ARCHIVE [--details N]
@@ -22,7 +23,7 @@ MaskParcel archive engine
   maskparcel [limits] slice ARCHIVE OUTPUT FROM UNTIL [--sensors ID,ID] [--rows N]
   maskparcel [limits] compare LEFT RIGHT [--details N]
 
-Input '-' reads text from standard input for pack.
+Input '-' reads text from standard input for pack and append.
 Output '-' writes unpacked text to standard output for unpack.
 Time bounds are signed integer ticks in a half-open interval.
 Limit flags precede the command: --archive-bytes --frame-bytes --frames
@@ -41,6 +42,10 @@ pub enum Command {
     Pack {
         input: String,
         output: String,
+    },
+    Append {
+        input: String,
+        source: String,
     },
     Unpack {
         input: String,
@@ -208,6 +213,11 @@ pub fn parse(values: &[String]) -> Result<Options> {
             Command::Pack {
                 input: args.word("text input")?,
                 output: archive_path(&mut args, "archive output")?,
+            },
+        "append" | "extend" | "add" =>
+            Command::Append {
+                input: archive_path(&mut args, "archive input")?,
+                source: args.word("text input")?,
             },
         "unpack" =>
             Command::Unpack {
