@@ -52,6 +52,8 @@ Quality ordinals are 0 present, 1 sensor missing, 2 dropped and 3 suppressed.
 - 1, runs. Each run has a u8 ordinal followed by a minimal unsigned LEB128 u32 length. Lengths are positive, adjacent ordinals differ, and runs must cover the expected slots exactly.
 - 2, delta runs. The runs encode the two-bit XOR between each logical quality and the corresponding reference quality. XOR changes the quality only. Values follow the decoded mask, including storage of measured zero.
 
+An import-time `auto` group evaluates packed, run and delta-run encoding against every earlier baseline with identical group, width and tick count, using the measured encoded byte length. It emits delta runs only when that length is strictly below the best independent encoding, otherwise the group stays independent; packed wins an independent tie, and an equal-size baseline tie picks the smallest baseline number. Baselines whose geometry differs are not candidates. The writer then reads the committed batch back under its original time grid and proves each group decodes to the staged qualities and value count before sealing the archive.
+
 ## Directory
 
 The V1 directory body starts with u16 version 1, u16 zero and u32 entry count. Each 36-byte row contains u8 type, one zero byte, u16 group, u32 number, u64 address, i64 start, i64 exclusive end and u32 reference. Entry order follows physical frame order, with groups following their batch entry in group order.

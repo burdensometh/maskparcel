@@ -1,7 +1,16 @@
 use super::{ Directory, Entry };
-use crate::baseline::{ encode_reference, Geometry, Reference };
+use crate::baseline::{ encode_reference, resolve_group, Geometry, Reference };
 use crate::bits::{ cap, Code, Fault, FrameKind, Limits, Result };
-use crate::parcel::{ consume, encode_batch, read_batch, Catalog, FrameSink, TextEvent };
+use crate::parcel::{
+    consume,
+    encode_batch,
+    read_batch,
+    verify_batch,
+    Catalog,
+    FrameSink,
+    GroupInput,
+    TextEvent,
+};
 use std::collections::{ BTreeMap, BTreeSet };
 use std::io::{ BufRead, Cursor, Write };
 
@@ -80,23 +89,62 @@ impl<'a, W: Write> ParcelWriter<'a, W> {
                     .ok_or_else(||
                         Fault::new(Code::Layout, 0, "catalog must precede all batches")
                     )?;
-                let bytes = encode_batch(header, &groups, catalog, self.limits, |id, expected| {
-                    let reference = self.references
-                        .get(&id)
-                        .ok_or_else(||
-                            Fault::new(
-                                Code::Reference,
-                                0,
-                                format!("baseline {id} was not declared")
-                            )
-                        )?;
-                    check_geometry(reference, expected)?;
-                    Ok(&reference.mask)
-                })?;
+                // Resolve every `auto` group against the baselines already in
+                // this archive. Explicit raw/rle/ref preferences pass through
+                // unchanged, preserving the manual reference flow.
+                let mut resolved: Vec<GroupInput> = Vec::with_capacity(groups.len());
+                for item in groups {
+                    let width = catalog.group_width(item.group, 0)?;
+                    let preference = resolve_group(
+                        item.group,
+                        header.grid.ticks(),
+                        &item.mask,
+                        width,
+                        item.preference,
+                        &self.references
+                    )?;
+                    resolved.push(GroupInput {
+                        group: item.group,
+                        preference,
+                        mask: item.mask.clone(),
+                        values: item.values.clone(),
+                    });
+                }
+                let bytes = encode_batch(
+                    header,
+                    &resolved,
+                    catalog,
+                    self.limits,
+                    |id, expected| {
+                        let reference = self.references
+                            .get(&id)
+                            .ok_or_else(||
+                                Fault::new(
+                                    Code::Reference,
+                                    0,
+                                    format!("baseline {id} was not declared")
+                                )
+                            )?;
+                        check_geometry(reference, expected)?;
+                        Ok(&reference.mask)
+                    }
+                )?;
                 let frame = self.sink.append(FrameKind::Batch, &bytes)?;
-                // Decode the table using the same coordinate contract as the archive scanner.
+                // Decode the table using the same coordinate contract as the
+                // archive scanner, then read every payload back under the
+                // original time grid and prove the staged data round-trips,
+                // including any auto-selected delta reference.
                 let mut data = BodyAtOffset { bytes: Cursor::new(bytes), origin: frame.body() };
                 let batch = read_batch(&mut data, frame, catalog, self.limits)?;
+                verify_batch(
+                    &mut data,
+                    &batch,
+                    catalog,
+                    self.limits,
+                    &header,
+                    &resolved,
+                    &self.references
+                )?;
                 self.directory.push_batch(&batch, self.limits)?;
                 self.batches.insert(header.id);
             }
