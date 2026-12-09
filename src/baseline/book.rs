@@ -1,4 +1,12 @@
-use super::{ read_identity, read_reference, Geometry, Identity, Reference };
+use super::{
+    materialize,
+    read_identity,
+    read_reference,
+    Cycle,
+    Geometry,
+    Identity,
+    Reference,
+};
 use crate::bits::{ cap, Code, Fault, Frame, Limits, Result };
 use std::collections::BTreeMap;
 use std::io::{ Read, Seek };
@@ -27,9 +35,11 @@ impl BaselineBook {
         frame: Frame,
         limits: &Limits
     ) -> Result<Registered> {
-        let mut header = [0; 16];
+        // Read the whole frame body so identity can distinguish a periodic
+        // header (16 + 8 + mask) from a fixed one (16 + mask) by total length.
+        let mut header = vec![0; frame.bytes];
         frame.read(input, 0, &mut header)?;
-        let (identity, _) = read_identity(&header, frame.body())?;
+        let (identity, _) = read_identity(&header, frame.body(), limits)?;
         let item = Registered { identity, frame };
         if self.records.contains_key(&identity.id) {
             let error = Fault::new(
@@ -74,24 +84,51 @@ impl BaselineBook {
     ) -> Result<Reference> {
         let item = self.locate(id, consumer)?;
         let reference = item.read(input, limits)?;
-        if reference.identity.geometry != expected {
+        let stored = reference.identity.geometry;
+        if stored.group != expected.group || stored.width != expected.width {
             return Err(
                 Fault::new(
                     Code::Reference,
                     item.frame.body() + 4,
                     format!(
-                        "baseline {id} has group {}, width {}, ticks {}; expected {}, {}, {}",
-                        reference.identity.geometry.group,
-                        reference.identity.geometry.width,
-                        reference.identity.geometry.ticks,
+                        "baseline {id} has group {}, width {}; expected {}, {}",
+                        stored.group,
+                        stored.width,
                         expected.group,
-                        expected.width,
-                        expected.ticks
+                        expected.width
                     )
                 )
             );
         }
-        Ok(reference)
+        match reference.identity.cycle {
+            Some(cycle) => {
+                let cycle = Cycle::new(cycle.period, cycle.phase, limits, item.frame.body() + 16)?;
+                let mask = materialize(&reference.mask, cycle, expected, limits, item.frame.body())?;
+                Ok(Reference {
+                    identity: Identity {
+                        cycle: Some(cycle),
+                        ..reference.identity
+                    },
+                    mask,
+                })
+            }
+            None => {
+                if stored.ticks != expected.ticks {
+                    return Err(
+                        Fault::new(
+                            Code::Reference,
+                            item.frame.body() + 8,
+                            format!(
+                                "baseline {id} has {} ticks; expected {}",
+                                stored.ticks,
+                                expected.ticks
+                            )
+                        )
+                    );
+                }
+                Ok(reference)
+            }
+        }
     }
 
     pub fn unique_count(&self) -> usize {

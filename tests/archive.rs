@@ -7,6 +7,23 @@ use std::io::Cursor;
 
 const INPUT: &[u8] = include_bytes!("../samples/round.txt");
 
+const PERIODIC: &[u8] = b"\
+sensor 7 temp
+sensor 3 pressure
+sensor 19 rotation
+group 4 7,3
+group 9 19
+base 50 4 1 PSPDPPSS 4 1
+batch 17 100 5 6
+data 4 ref:50 PDPPSSPSPDPP 10,11,12,13,14,15,16
+data 9 rle POPOPO 99,98,97
+end
+batch 18 130 5 2
+data 9 raw SP 88
+data 4 ref:50 PDPP 10,11,12
+end
+";
+
 fn encoded() -> Vec<u8> {
     import(Cursor::new(INPUT), Vec::new(), &Limits::default()).unwrap()
 }
@@ -189,4 +206,115 @@ fn flattened_round_trip_keeps_logical_data() {
     assert_eq!(result.compared_cells, 15);
     assert_eq!(result.observed_differences, 0);
     assert!(differences.is_empty());
+}
+
+#[test]
+fn periodic_baseline_aligns_each_batch_to_its_first_sample() {
+    let mut archive = open(import(Cursor::new(PERIODIC), Vec::new(), &Limits::default()).unwrap());
+    assert_eq!(archive.directory_state(), &DirectoryState::Verified);
+    let record = archive.registered()[0];
+    // The common header tick field stays as declared in the text; the period
+    // and phase travel in the extra periodic words.
+    assert_eq!(record.identity.geometry.ticks, 1);
+    let cycle = record.identity.cycle.expect("baseline carries a period and phase");
+    assert_eq!((cycle.period, cycle.phase), (4, 1));
+
+    let inspected = audit(&mut archive);
+    assert!(inspected.is_healthy());
+    assert_eq!(inspected.stats.healthy_groups, 4);
+    assert_eq!(inspected.stats.blocked_groups, 0);
+
+    // Batch 17 begins mid-period: its first tick uses stored row (0+1)%4 = 1
+    // (PD), and the six ticks wrap the period without covering a whole one.
+    let group17 = archive.decode(17, 4).unwrap();
+    assert_eq!(group17.mask.text(), "PDPPSSPSPDPP");
+    // Batch 18 starts independently at its own first sample with the same
+    // phase, so the first two rows repeat PD PP rather than continuing 17.
+    let group18 = archive.decode(18, 4).unwrap();
+    assert_eq!(group18.mask.text(), "PDPP");
+}
+
+#[test]
+fn periodic_baseline_survives_text_round_trip() {
+    let first_bytes = import(Cursor::new(PERIODIC), Vec::new(), &Limits::default()).unwrap();
+    let mut first = open(first_bytes.clone());
+    let mut text = Vec::new();
+    unpack(&mut first, &mut text, true).unwrap();
+    let text = String::from_utf8(text).unwrap();
+    assert!(text.contains("base 50 4 1 PSPDPPSS 4 1"), "period and phase must be emitted: {text}");
+    let second_bytes = import(Cursor::new(text.as_bytes()), Vec::new(), &Limits::default()).unwrap();
+    let mut second = open(second_bytes);
+    let report = compare(&mut first, &mut second, 10, |_| Ok(())).unwrap();
+    assert_eq!(report.observed_differences, 0);
+}
+
+#[test]
+fn corrupt_periodic_baseline_blocks_its_groups_only() {
+    let mut bytes = import(Cursor::new(PERIODIC), Vec::new(), &Limits::default()).unwrap();
+    let baseline = open(bytes.clone()).registered()[0];
+    // Flip a byte inside the packed mask, past the 24-byte periodic header.
+    let target = (baseline.frame.body() as usize) + 24 + 1;
+    bytes[target] ^= 0xff;
+    let mut archive = open(bytes);
+
+    let inspected = audit(&mut archive);
+    assert_eq!(inspected.stats.healthy_groups, 2);
+    assert_eq!(inspected.stats.blocked_groups, 2);
+    assert_eq!(inspected.stats.rejected_groups, 0);
+
+    // Independent group 9 stays readable across both batches.
+    let (rows, report) = query(&mut archive, &opts(95, 145, &[19]));
+    assert_eq!(rows.len(), 8);
+    assert!(report.findings.is_empty());
+
+    // Referencing groups are blocked while independent rows still emit.
+    let (rows, report) = query(&mut archive, &opts(95, 145, &[]));
+    assert_eq!(rows.len(), 8);
+    assert_eq!(report.findings.len(), 2);
+    for finding in &report.findings {
+        match finding.location {
+            maskparcel::index::Location::Group(batch, group, Some(50)) => {
+                assert_eq!(group, 4);
+                assert!(batch == 17 || batch == 18);
+            }
+            other => panic!("unexpected finding location {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn invalid_phase_and_geometry_mismatch_are_rejected() {
+    let bad_phase = PERIODIC
+        .iter()
+        .copied()
+        .chain(b"# ignored\n".iter().copied())
+        .collect::<Vec<u8>>();
+    let bad_phase = String::from_utf8(bad_phase).unwrap().replace("PSPDPPSS 4 1", "PSPDPPSS 4 4");
+    let fault = import(Cursor::new(bad_phase), Vec::new(), &Limits::default()).unwrap_err();
+    assert_eq!(fault.code, Code::Layout);
+    assert!(fault.detail.contains("phase"));
+
+    // A periodic baseline for group 4 cannot back a group 9 consumer.
+    let bad_group = String::from_utf8(PERIODIC.to_vec())
+        .unwrap()
+        .replace("data 9 rle POPOPO 99,98,97", "data 9 ref:50 POPOPO 99,98,97");
+    let fault = import(Cursor::new(bad_group), Vec::new(), &Limits::default()).unwrap_err();
+    assert_eq!(fault.code, Code::Reference);
+}
+
+#[test]
+fn fixed_length_baseline_remains_the_legacy_format() {
+    // The original sample uses equal-length baselines; its frame payload must
+    // keep the 16-byte header and therefore stay byte-for-byte reproducible.
+    let bytes = encoded();
+    let archive = open(bytes.clone());
+    let record = archive.registered()[0];
+    assert!(record.identity.cycle.is_none());
+    assert_eq!(record.frame.bytes, 16 + (6usize).div_ceil(4));
+
+    let mut text = Vec::new();
+    unpack(&mut open(bytes.clone()), &mut text, true).unwrap();
+    let text = String::from_utf8(text).unwrap();
+    assert!(text.contains("base 50 4 3 PSDPOD\n"), "legacy base keeps four fields: {text}");
+    assert_eq!(import(Cursor::new(text), Vec::new(), &Limits::default()).unwrap(), bytes);
 }

@@ -25,7 +25,9 @@ Two u16 counts give sensors and groups. A sensor record has a u16 number, u8 nam
 
 ## Baseline
 
-A baseline payload begins with u32 number, u16 group, u16 width, u32 ticks and u32 mask bytes. These 16 bytes are followed by the packed quality symbols. The baseline number is positive and archive-local. V1 references resolve to an earlier frame, with identical group, width and tick count. Duplicate numbers are ambiguous. Consumers verify the full baseline payload and geometry.
+A fixed baseline payload begins with u32 number, u16 group, u16 width, u32 ticks and u32 mask bytes. These 16 bytes are followed by the packed quality symbols. The baseline number is positive and archive-local. V1 references resolve to an earlier frame, with identical group, width and tick count. Duplicate numbers are ambiguous. Consumers verify the full baseline payload and geometry.
+
+A periodic baseline carries a 24-byte header: the same 16 common bytes followed by u32 period and u32 phase. The packed mask then holds exactly one period, i.e. `period * width` cells. The period is positive and the phase is smaller than the period. A reader distinguishes the two shapes from total payload length: a fixed baseline fills `16 + mask bytes`, while a periodic baseline fills `24 + mask bytes`; a payload whose length matches neither is invalid. When a group references a periodic baseline, consumer tick `t` is compared against stored tick row `(t + phase) mod period`, so each batch aligns the cycle to its own first sample and needs no whole-period tick count. Group and width must still match; the period only has to cover the width. An illegal phase or a group/width mismatch blocks that referencing group while independent groups in the same batch stay readable.
 
 ## Batch
 

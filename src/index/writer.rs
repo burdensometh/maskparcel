@@ -1,5 +1,5 @@
 use super::{ Directory, Entry };
-use crate::baseline::{ encode_reference, Geometry, Reference };
+use crate::baseline::{ encode_reference, materialize, Geometry, Reference };
 use crate::bits::{ cap, Code, Fault, FrameKind, Limits, Result };
 use crate::parcel::{ consume, encode_batch, read_batch, Catalog, FrameSink, TextEvent };
 use std::collections::{ BTreeMap, BTreeSet };
@@ -80,19 +80,36 @@ impl<'a, W: Write> ParcelWriter<'a, W> {
                     .ok_or_else(||
                         Fault::new(Code::Layout, 0, "catalog must precede all batches")
                     )?;
-                let bytes = encode_batch(header, &groups, catalog, self.limits, |id, expected| {
-                    let reference = self.references
-                        .get(&id)
-                        .ok_or_else(||
-                            Fault::new(
-                                Code::Reference,
-                                0,
-                                format!("baseline {id} was not declared")
-                            )
-                        )?;
-                    check_geometry(reference, expected)?;
-                    Ok(&reference.mask)
-                })?;
+                let references = &self.references;
+                let bytes = encode_batch(
+                    header,
+                    &groups,
+                    catalog,
+                    self.limits,
+                    |id, expected| {
+                        let reference = references
+                            .get(&id)
+                            .ok_or_else(||
+                                Fault::new(
+                                    Code::Reference,
+                                    0,
+                                    format!("baseline {id} was not declared")
+                                )
+                            )?;
+                        check_geometry(reference, expected)?;
+                        match reference.identity.cycle {
+                            Some(cycle) =>
+                                materialize(
+                                    &reference.mask,
+                                    cycle,
+                                    expected,
+                                    self.limits,
+                                    0
+                                ),
+                            None => Ok(reference.mask.clone()),
+                        }
+                    }
+                )?;
                 let frame = self.sink.append(FrameKind::Batch, &bytes)?;
                 // Decode the table using the same coordinate contract as the archive scanner.
                 let mut data = BodyAtOffset { bytes: Cursor::new(bytes), origin: frame.body() };
@@ -128,7 +145,13 @@ impl<'a, W: Write> ParcelWriter<'a, W> {
 }
 
 fn check_geometry(reference: &Reference, expected: Geometry) -> Result<()> {
-    if reference.identity.geometry != expected {
+    let stored = reference.identity.geometry;
+    let fits = if reference.identity.cycle.is_some() {
+        stored.group == expected.group && stored.width == expected.width
+    } else {
+        stored == expected
+    };
+    if !fits {
         return Err(
             Fault::new(
                 Code::Reference,

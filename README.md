@@ -25,12 +25,14 @@ target/release/maskparcel query round.mpa -5 2 --present --rows 20
 | --- | --- | --- |
 | `sensor` | number name | Positive u16 and a unique ASCII identifier of up to 48 characters |
 | `group` | number sensor,sensor | Positive u16 and ordered sensor membership |
-| `base` | number group ticks mask | Positive u32 and a previously declared group |
+| `base` | number group ticks mask [period phase] | Positive u32 and a previously declared group; optional repeating period and starting phase |
 | `batch` | number start step ticks | Positive u32, signed i64 start, positive u32 step and tick count |
 | `data` | group encoding mask values | One group in the open batch |
 | `end` | | Commit the current batch to the archive writer |
 
 Declare the sensor catalog first. Group membership is exclusive, and a batch can omit any groups while including at least one. Use `auto`, `raw`, `rle` or `ref:NUMBER` for the encoding. `auto` selects between the two independent codecs by encoded size, using packed on a tie. An explicit reference must already exist and match the group, width and tick count. Time is an integer with caller-defined units. The exclusive batch end is `start + step * ticks` and must fit in i64.
+
+A fixed `base` stores `ticks` rows and a referencing group must have the same tick count. Add `period phase` to model a missingness pattern that repeats. The mask then holds exactly one period of `period` tick rows, and the baseline can be any length relative to a batch. Every batch aligns the cycle to its own first sample: consumer tick `t` reads stored row `(t + phase) mod period`, so a batch may begin mid-period and end on a half period while only its actual ticks are covered. The phase must be smaller than the period and the period must cover the group width; an illegal phase or a group/width mismatch blocks that referencing group, while independent groups in the same batch remain valid. Fixed baselines without the two extra fields keep their original on-disk layout and results.
 
 Masks are in tick order, with each tick using the declared sensor order. `P` is present, `S` is sensor missing, `D` is dropped and `O` is suppressed. Values are comma-separated signed i32s, one for each `P`. Use `-` if there are zero values. Zero is an ordinary measurement. Empty lines and lines beginning with `#` are accepted. Use `-` as the input path to stream text into `pack`.
 

@@ -1,5 +1,5 @@
 use super::{ BatchHeader, Catalog, CatalogBuilder, Grid, GroupInput };
-use crate::baseline::{ Geometry, Identity, Reference };
+use crate::baseline::{ Cycle, Geometry, Identity, Reference };
 use crate::bits::{ cap, Code, Fault, Limits, Result };
 use crate::mask::{ Mask, Preference };
 use std::collections::BTreeSet;
@@ -83,8 +83,8 @@ pub fn consume<R: BufRead>(
                 continue;
             }
         };
-        let args: Vec<_> = fields.by_ref().take(6).collect();
-        if args.len() == 6 {
+        let args: Vec<_> = fields.by_ref().take(7).collect();
+        if args.len() == 7 {
             return Err(input_error(line, origin, "too many fields"));
         }
         if matches!(directive, "base" | "batch") && catalog.is_none() {
@@ -107,14 +107,32 @@ pub fn consume<R: BufRead>(
                 }
                 setup.group(id, sensors, limits, origin)?;
             }
-            ("base", [id, group, count, words]) if pending.is_none() => {
+            ("base", [id, group, count, words, ..]) if pending.is_none() => {
+                if !matches!(args.len(), 4 | 6) {
+                    return Err(
+                        input_error(
+                            line,
+                            origin,
+                            "base takes four fields, or six with a period and phase"
+                        )
+                    );
+                }
                 let model = catalog.as_ref().expect("catalog emitted above");
                 let id = parse(id, "baseline number", line, origin)?;
                 let group = parse(group, "group number", line, origin)?;
                 let ticks = parse(count, "baseline tick count", line, origin)?;
                 let width = model.group_width(group, origin)?;
                 let geometry = Geometry { group, width, ticks };
-                let cells = geometry.cells(limits, origin)?;
+                let cycle = if args.len() == 6 {
+                    let period = parse(args[4], "baseline period", line, origin)?;
+                    let phase = parse(args[5], "baseline phase", line, origin)?;
+                    Some(Cycle::new(period, phase, limits, origin)?)
+                } else {
+                    None
+                };
+                let identity = Identity { id, geometry, cycle };
+                let period_rows = cycle.map_or(ticks, |cycle| cycle.period);
+                let cells = Geometry { ticks: period_rows, ..geometry }.cells(limits, origin)?;
                 if words.len() != cells {
                     return Err(
                         input_error(
@@ -125,7 +143,7 @@ pub fn consume<R: BufRead>(
                     );
                 }
                 let mask = Mask::parse(words, cells, offset_of(words))?;
-                let reference = Reference::new(Identity { id, geometry }, mask, limits)?;
+                let reference = Reference::new(identity, mask, limits)?;
                 emit(TextEvent::Reference(reference))?;
             }
             ("batch", [number, start, step, ticks]) if pending.is_none() => {
@@ -246,16 +264,34 @@ pub fn write_text<W: Write>(out: &mut W, event: &TextEvent) -> Result<()> {
         }
         TextEvent::Reference(reference) => {
             let key = reference.identity;
-            push(
-                out,
-                format_args!(
-                    "base {} {} {} {}\n",
-                    key.id,
-                    key.geometry.group,
-                    key.geometry.ticks,
-                    reference.mask.text()
-                )
-            )?;
+            match key.cycle {
+                Some(cycle) => {
+                    push(
+                        out,
+                        format_args!(
+                            "base {} {} {} {} {} {}\n",
+                            key.id,
+                            key.geometry.group,
+                            key.geometry.ticks,
+                            reference.mask.text(),
+                            cycle.period,
+                            cycle.phase
+                        )
+                    )?;
+                }
+                None => {
+                    push(
+                        out,
+                        format_args!(
+                            "base {} {} {} {}\n",
+                            key.id,
+                            key.geometry.group,
+                            key.geometry.ticks,
+                            reference.mask.text()
+                        )
+                    )?;
+                }
+            }
         }
         TextEvent::Batch(header, groups) => {
             push(

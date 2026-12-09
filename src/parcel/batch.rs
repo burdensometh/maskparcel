@@ -257,7 +257,7 @@ pub fn encode_batch<'a>(
     input: &[GroupInput],
     catalog: &Catalog,
     limits: &Limits,
-    mut reference: impl FnMut(u32, Geometry) -> Result<&'a Mask>
+    mut reference: impl FnMut(u32, Geometry) -> Result<Mask>
 ) -> Result<Vec<u8>> {
     cap(input.len(), limits.groups, 0, "batch groups")?;
     if input.is_empty() || header.id == 0 {
@@ -301,7 +301,7 @@ pub fn encode_batch<'a>(
             Preference::Baseline(id) => (id, Some(reference(id, geometry)?)),
             _ => (0, None),
         };
-        let encoded = encode(&item.mask, item.preference, base)?;
+        let encoded = encode(&item.mask, item.preference, base.as_ref())?;
         let total =
             FIXED +
             input.len() * GROUP_ROW +
