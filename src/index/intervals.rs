@@ -11,7 +11,7 @@ impl Bounds {
     fn of(batch: &Batch) -> Self {
         Self {
             earliest: batch.header.grid.start(),
-            latest: batch.header.grid.end(),
+            latest: batch.header.grid.last(),
         }
     }
 

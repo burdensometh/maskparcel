@@ -92,8 +92,8 @@ impl Entry {
         let reference = read.u32()?;
         let consistent = match kind {
             EntryKind::Baseline => group != 0 && from == 0 && until == 0 && reference == 0,
-            EntryKind::Batch => group == 0 && from < until && reference == 0,
-            EntryKind::Group => group != 0 && from < until,
+            EntryKind::Batch => group == 0 && valid_span(from, until) && reference == 0,
+            EntryKind::Group => group != 0 && valid_span(from, until),
         };
         if id == 0 || !consistent {
             return Err(Fault::new(Code::Index, start, "directory entry fields disagree"));
@@ -110,6 +110,18 @@ impl Entry {
         out.i64(self.from);
         out.i64(self.until);
         out.u32(self.reference);
+    }
+}
+
+/// A batch or group span covers `from..until`. The saturated end of a grid
+/// whose final sample is the largest signed time makes `until == i64::MAX`,
+/// which then coincides with its final sample instead of lying beyond it.
+/// Every other span keeps the strict half-open ordering.
+fn valid_span(from: i64, until: i64) -> bool {
+    if until == i64::MAX {
+        from <= until
+    } else {
+        from < until
     }
 }
 

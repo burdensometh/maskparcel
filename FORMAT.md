@@ -31,6 +31,8 @@ A baseline payload begins with u32 number, u16 group, u16 width, u32 ticks and u
 
 The first 24 bytes are u32 batch number, i64 start, u32 step, u32 ticks, u16 number of group records and u16 zero. Bytes 24–27 contain the CRC over the first 24 bytes followed by the group table, without the CRC word. Immediately following is a fixed table with one 24-byte row per group, ascending by number.
 
+The last sampled instant is `start + step * (ticks - 1)` and must not exceed i64::MAX. The grid records no exclusive end, so the final sample can fall exactly on the largest signed time; a grid placing any sample past it is rejected at import and on read. The directory's batch and group rows store the saturated end described below.
+
 | Row offset | Type | Meaning |
 | --- | --- | --- |
 | 0 | u16 | Group number |
@@ -60,4 +62,6 @@ The V1 directory body starts with u16 version 1, u16 zero and u32 entry count. E
 - Type 2 names a batch frame. Group and reference are zero, and time fields match the grid.
 - Type 3 names a group payload address and repeats the parent batch number and time fields. It includes the group number and optional baseline number.
 
-Opening an archive compares saved entries with verified physical coordinates and builds a range index from the observed batches. Query planning finds overlapping batch intervals, then uses the discrete grid to identify the sampled ticks in the requested window. Referenced and independent groups keep separate payload and result boundaries.
+Batch and group rows normally carry `start < end`. A batch whose final sample sits exactly on the largest signed time stores that value as its saturated end, so its row reads `start <= end == i64::MAX`; the field still marks the last covered instant.
+
+Opening an archive compares saved entries with verified physical coordinates and builds a range index from the observed batches. Query planning finds overlapping batch intervals using each batch's true final sample, then uses the discrete grid to identify the sampled ticks in the requested window. Referenced and independent groups keep separate payload and result boundaries.

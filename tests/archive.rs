@@ -190,3 +190,94 @@ fn flattened_round_trip_keeps_logical_data() {
     assert_eq!(result.observed_differences, 0);
     assert!(differences.is_empty());
 }
+
+fn edge_input() -> &'static [u8] {
+    // Two ticks closing exactly at the largest signed time: 9223372036854775805
+    // and 9223372036854775807. One more step would leave the i64 range.
+    b"# terminal sample exactly at i64::MAX\n\
+      sensor 1 t\n\
+      group 1 1\n\
+      batch 1 9223372036854775805 2 2\n\
+      data 1 raw PP 7,8\n\
+      end\n"
+}
+
+fn pack(text: &[u8]) -> Vec<u8> {
+    import(Cursor::new(text.to_vec()), Vec::new(), &Limits::default()).unwrap()
+}
+
+#[test]
+fn terminal_sample_at_signed_maximum_round_trips() {
+    let mut archive = open(pack(edge_input()));
+    assert_eq!(archive.directory_state(), &DirectoryState::Verified);
+    let batch = archive.batch(1).unwrap();
+    assert_eq!(batch.header.grid.last(), i64::MAX);
+    // The exclusive end saturates at the signed maximum rather than wrapping.
+    assert_eq!(batch.header.grid.end(), i64::MAX);
+
+    let (rows, report) = query(&mut archive, &opts(0, i64::MAX, &[]));
+    assert!(report.is_complete());
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].time, i64::MAX);
+    assert_eq!(rows[1].value, Some(8));
+
+    // A window reaching the terminal instant only does so with non-zero width;
+    // a zero-width window stays empty as before.
+    let (rows, _) = query(&mut archive, &opts(i64::MAX, i64::MAX, &[]));
+    assert!(rows.is_empty());
+    let (rows, _) = query(&mut archive, &opts(i64::MAX - 1, i64::MAX, &[]));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].time, i64::MAX);
+
+    // An empty window stays empty and an earlier window keeps half-open bounds.
+    let (rows, _) = query(&mut archive, &opts(3, 3, &[]));
+    assert!(rows.is_empty());
+    let (rows, _) = query(&mut archive, &opts(0, i64::MAX - 1, &[]));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].time, i64::MAX - 2);
+}
+
+#[test]
+fn batch_whose_samples_leave_the_signed_range_is_rejected() {
+    // Eight ticks from 9223372036854775800 land exactly on the signed maximum
+    // and are accepted.
+    let landed = b"sensor 1 t\ngroup 1 1\nbatch 1 9223372036854775800 1 8\ndata 1 raw PPPPPPPP 0,1,2,3,4,5,6,7\nend\n";
+    let archive = open(pack(landed));
+    assert_eq!(archive.batch(1).unwrap().header.grid.last(), i64::MAX);
+    // A ninth tick would place a sample past the signed maximum.
+    let over = b"sensor 1 t\ngroup 1 1\nbatch 1 9223372036854775800 1 9\ndata 1 raw PPPPPPPPP 0,1,2,3,4,5,6,7,8\nend\n";
+    let fault = import(Cursor::new(over.to_vec()), Vec::new(), &Limits::default())
+        .err()
+        .expect("samples past the signed maximum are rejected");
+    assert_eq!(fault.code, Code::Bounds);
+}
+
+#[test]
+fn edge_archive_checks_reindexes_slices_and_unpacks() {
+    let bytes = pack(edge_input());
+    let mut archive = open(bytes.clone());
+    assert!(audit(&mut archive).is_healthy());
+
+    let mut repaired = Vec::new();
+    reindex(&mut archive, &mut repaired).unwrap();
+    assert_eq!(repaired, bytes);
+
+    let mut sliced = Vec::new();
+    let options = opts(i64::MAX - 1, i64::MAX, &[1]);
+    let report = slice_archive(&mut archive, &mut sliced, &options).unwrap();
+    assert_eq!(report.batches, 1);
+    assert_eq!(report.cells, 1);
+    let (rows, _) = query(&mut open(sliced), &opts(0, i64::MAX, &[1]));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].time, i64::MAX);
+
+    let mut text = Vec::new();
+    unpack(&mut archive, &mut text, false).unwrap();
+    let mut rebuilt = open(pack(&text));
+    let mut differences = Vec::new();
+    compare(&mut archive, &mut rebuilt, 5, |difference| {
+        differences.push(difference);
+        Ok(())
+    }).unwrap();
+    assert!(differences.is_empty());
+}

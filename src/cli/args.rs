@@ -24,7 +24,8 @@ MaskParcel archive engine
 
 Input '-' reads text from standard input for pack.
 Output '-' writes unpacked text to standard output for unpack.
-Time bounds are signed integer ticks in a half-open interval.
+Time bounds are signed integer ticks in a half-open interval. A window
+ending at the largest signed time includes that instant.
 Limit flags precede the command: --archive-bytes --frame-bytes --frames
   --cells --ticks --sensors --groups --baselines --batches --entries --max-rows --work-cells.
 See FORMAT.md for the wire format and README.md for the import grammar.
