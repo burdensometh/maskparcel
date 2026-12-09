@@ -1,7 +1,10 @@
 use maskparcel::bits::{ cap, Code, Fault, Limits, Result };
 use maskparcel::index::{ QueryOptions, Selection };
 use maskparcel::parcel::Window;
+use maskparcel::verify::SlotOrder;
 use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::Read as _;
 use std::str::FromStr;
 
 pub const HELP: &str =
@@ -21,7 +24,13 @@ MaskParcel archive engine
   maskparcel [limits] coverage ARCHIVE FROM UNTIL [--sensors ID,ID] [--rows N]
   maskparcel [limits] slice ARCHIVE OUTPUT FROM UNTIL [--sensors ID,ID] [--rows N]
   maskparcel [limits] compare LEFT RIGHT [--details N]
+  maskparcel [limits] migrate ARCHIVE OUTPUT --order-file SLOTS.txt
+  maskparcel [limits] migrate ARCHIVE OUTPUT --order 'group GROUP S,S,...'
+  maskparcel [limits] migrate ARCHIVE SLOTS.txt OUTPUT
 
+The migrate order file uses `group NUMBER SENSOR,SENSOR` lines in target slot
+order (compact `N=S,S` lines and `;`-separated statements are accepted).
+The same operation is available as `reorder` and `reslot`.
 Input '-' reads text from standard input for pack.
 Output '-' writes unpacked text to standard output for unpack.
 Time bounds are signed integer ticks in a half-open interval.
@@ -93,6 +102,22 @@ pub enum Command {
         right: String,
         details: usize,
     },
+    Migrate {
+        input: String,
+        output: String,
+        order: MigrateOrder,
+    },
+}
+
+/// How the target slot order was supplied to `migrate`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MigrateOrder {
+    /// Inline specification text (from `--order`).
+    Text(String),
+    /// Path to an order specification file (from `--order-file`).
+    File(String),
+    /// A positional token that is either a spec file path or inline text.
+    Positional(String),
 }
 
 struct Args<'a> {
@@ -270,6 +295,8 @@ pub fn parse(values: &[String]) -> Result<Options> {
                 right: archive_path(&mut args, "right archive")?,
                 details: detail_count(&mut args, &limits)?,
             },
+        "migrate" | "reorder" | "reslot" | "relayout" | "reorder-slots" | "slot-reorder" |
+        "migrate-slots" => parse_migrate(&mut args)?,
         other => {
             return Err(invalid(format!("unknown command {other}")));
         }
@@ -345,6 +372,142 @@ fn detail_count(args: &mut Args<'_>, limits: &Limits) -> Result<usize> {
     };
     cap(count, limits.rows, 0, "detail count")?;
     Ok(count)
+}
+
+fn parse_migrate(args: &mut Args<'_>) -> Result<Command> {
+    let mut positionals = Vec::new();
+    let mut text_order: Option<String> = None;
+    let mut file_order: Option<String> = None;
+    while args.peek().is_some() {
+        let token = args.next("migrate argument")?;
+        match token {
+            "--order" | "--order-text" | "--slots" | "--slot-order" | "--order-spec" | "--spec" => {
+                let value = args.next("slot order specification")?;
+                if text_order.is_some() {
+                    return Err(invalid("slot order text was provided twice"));
+                }
+                text_order = Some(value.to_owned());
+            }
+            "--order-file" | "--slots-file" | "--slot-order-file" | "--spec-file" => {
+                let value = args.next("slot order file")?;
+                if file_order.is_some() {
+                    return Err(invalid("slot order file was provided twice"));
+                }
+                file_order = Some(value.to_owned());
+            }
+            other if other.starts_with("--") => {
+                return Err(invalid(format!("unexpected migrate option {other}")));
+            }
+            other => positionals.push(other.to_owned()),
+        }
+    }
+    if positionals.is_empty() {
+        return Err(invalid("migrate requires ARCHIVE OUTPUT and a slot order"));
+    }
+    let input = positionals[0].clone();
+    if input == "-" {
+        return Err(invalid("archive input requires a seekable file path"));
+    }
+    let rest = &positionals[1..];
+    let (output, positional_spec) = match rest.len() {
+        0 => {
+            return Err(invalid(
+                "migrate requires an output archive and a slot order (use --order-file SLOTS.txt or --order TEXT)",
+            ));
+        }
+        1 => {
+            if text_order.is_some() || file_order.is_some() {
+                (rest[0].clone(), None)
+            } else {
+                return Err(invalid(
+                    "migrate needs an output archive; use `migrate ARCHIVE OUTPUT --order-file SLOTS.txt` \
+                     or `migrate ARCHIVE SLOTS.txt OUTPUT`",
+                ));
+            }
+        }
+        2 => classify_output_and_spec(&rest[0], &rest[1])?,
+        _ => return Err(invalid("migrate takes ARCHIVE OUTPUT and one slot order")),
+    };
+    let order = match (text_order, file_order, positional_spec) {
+        (Some(text), None, None) => MigrateOrder::Text(text),
+        (None, Some(file), None) => MigrateOrder::File(file),
+        (None, None, Some(spec)) => MigrateOrder::Positional(spec),
+        _ => {
+            return Err(invalid(
+                "provide exactly one slot order: --order TEXT, --order-file PATH, or a positional order file",
+            ));
+        }
+    };
+    Ok(Command::Migrate { input, output, order })
+}
+
+/// With three positional arguments `ARCHIVE A B`, decide which of `A`/`B` is
+/// the output archive and which is the slot-order specification.  Explicit
+/// flags are the unambiguous path; this heuristic keeps the two natural
+/// positional orders (`ARCHIVE ORDER OUTPUT` and `ARCHIVE OUTPUT ORDER`)
+/// working for probes and interactive use.
+fn classify_output_and_spec(x: &str, y: &str) -> Result<(String, Option<String>)> {
+    let x_archive = is_archive_file(x);
+    let y_archive = is_archive_file(y);
+    if x_archive && !y_archive {
+        return Ok((x.to_owned(), Some(y.to_owned())));
+    }
+    if y_archive && !x_archive {
+        return Ok((y.to_owned(), Some(x.to_owned())));
+    }
+    let x_spec = token_is_order_spec(x);
+    let y_spec = token_is_order_spec(y);
+    match (x_spec, y_spec) {
+        (true, false) => Ok((y.to_owned(), Some(x.to_owned()))),
+        (false, true) => Ok((x.to_owned(), Some(y.to_owned()))),
+        (true, true) => {
+            if output_name_looks_like_archive(y) {
+                Ok((y.to_owned(), Some(x.to_owned())))
+            } else {
+                Ok((x.to_owned(), Some(y.to_owned())))
+            }
+        }
+        (false, false) => {
+            if output_name_looks_like_archive(x) {
+                Ok((x.to_owned(), Some(y.to_owned())))
+            } else if output_name_looks_like_archive(y) {
+                Ok((y.to_owned(), Some(x.to_owned())))
+            } else {
+                Err(invalid(format!(
+                    "cannot tell output archive from slot order between {x} and {y}; use --order-file"
+                )))
+            }
+        }
+    }
+}
+
+fn is_archive_file(path: &str) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut magic = [0_u8; 8];
+    file.read_exact(&mut magic).is_ok() && magic == *b"MPARCEL1"
+}
+
+fn token_is_order_spec(token: &str) -> bool {
+    if SlotOrder::parse(token, &Limits::default()).is_ok() {
+        return true;
+    }
+    if let Ok(metadata) = std::fs::metadata(token) {
+        if metadata.is_file() {
+            if let Ok(content) = std::fs::read_to_string(token) {
+                if SlotOrder::parse(&content, &Limits::default()).is_ok() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn output_name_looks_like_archive(token: &str) -> bool {
+    let lower = token.to_ascii_lowercase();
+    lower.ends_with(".mpa") || lower.ends_with(".mparcel") || lower.ends_with(".mp")
 }
 
 fn validate_limits(limits: &Limits) -> Result<()> {

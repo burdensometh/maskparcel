@@ -29,5 +29,6 @@ pub fn run(values: Vec<String>) -> Result<u8> {
         Command::Coverage { input, query } => ops::coverage(&input, query, &limits),
         Command::Slice { input, output, query } => ops::slice(&input, &output, query, &limits),
         Command::Compare { left, right, details } => ops::compare(&left, &right, details, &limits),
+        Command::Migrate { input, output, order } => ops::migrate(&input, &output, order, &limits),
     }
 }

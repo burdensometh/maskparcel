@@ -1,3 +1,4 @@
+use super::args::MigrateOrder;
 use super::display::{ difference, finding, line, maybe, row, tally };
 use maskparcel::bits::{ Code, Fault, Limits, Result };
 use maskparcel::index::{ import, Archive, Finding, Location, QueryOptions };
@@ -5,11 +6,13 @@ use maskparcel::verify::{
     atomic_output,
     audit,
     compare as reconcile,
+    migrate_archive,
     reindex as replace_directory,
     slice_archive,
     unpack as emit_source,
     BatchSummary,
     GroupSummary,
+    SlotOrder,
 };
 use std::fs::File;
 use std::io::{ self, BufReader, BufWriter, Write };
@@ -424,4 +427,54 @@ pub fn compare(left: &str, right: &str, details: usize, limits: &Limits) -> Resu
     )?;
     out.flush().map_err(|error| Fault::io(0, error))?;
     Ok(if report.observed_differences == 0 { 0 } else { 2 })
+}
+
+pub fn migrate(input: &str, output: &str, order: MigrateOrder, limits: &Limits) -> Result<u8> {
+    let mut archive = open_archive(input, limits)?;
+    let slot_order = {
+        let spec_text = match order {
+            MigrateOrder::Text(text) => match std::fs::read_to_string(&text) {
+                // `--order` accepts inline specification text; if the value
+                // names an existing file, treat it as the order file too.
+                Ok(contents) if SlotOrder::parse(&contents, limits).is_ok() => contents,
+                _ => text,
+            },
+            MigrateOrder::File(path) => std::fs::read_to_string(&path)
+                .map_err(|error| Fault::new(Code::Input, 0, format!("order file {path}: {error}")))?,
+            MigrateOrder::Positional(token) => match std::fs::read_to_string(&token) {
+                // An existing path is an order file; otherwise the token itself is
+                // inline specification text.
+                Ok(content) => content,
+                Err(_) => token,
+            },
+        };
+        SlotOrder::parse(&spec_text, limits)?
+    };
+    if slot_order.is_empty() {
+        return Err(Fault::new(
+            Code::Input,
+            0,
+            "slot order contains no group declarations",
+        ));
+    }
+    // All verification and rewriting happens inside the staging writer; a
+    // returned error (bad baseline, invalid order, limit) removes the staging
+    // file and leaves any existing output target byte-for-byte in place.
+    let report = atomic_output(Path::new(output), |out| {
+        migrate_archive(&mut archive, out, &slot_order)
+    })?;
+    line(
+        &mut io::stdout().lock(),
+        format_args!(
+            "migrate\tbaselines={}\tbatches={}\tgroups={}\tcells={}\tvalues={}\treordered-groups={}\tunchanged-groups={}",
+            report.baselines,
+            report.batches,
+            report.groups,
+            report.cells,
+            report.present_values,
+            report.reordered_groups,
+            report.unchanged_groups
+        )
+    )?;
+    Ok(0)
 }

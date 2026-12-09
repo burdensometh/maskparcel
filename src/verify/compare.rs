@@ -1,9 +1,56 @@
 use crate::bits::Result;
 use crate::index::Archive;
 use crate::mask::Quality;
-use crate::parcel::DecodeWork;
-use std::collections::BTreeSet;
+use crate::parcel::{ Catalog, DecodedGroup, DecodeWork };
+use std::collections::{ BTreeMap, BTreeSet };
 use std::io::{ Read, Seek };
+
+/// Random-access view of a decoded group's cells, indexed by
+/// `tick * width + slot` in the archive's declared slot order.
+struct CellGrid {
+    cells: Vec<(Quality, Option<i32>)>,
+}
+
+impl CellGrid {
+    fn from_decoded(decoded: &DecodedGroup) -> Self {
+        let mut cells = vec![(Quality::Present, None); decoded.mask.len()];
+        for (tick, slot, quality, value) in decoded.samples(0) {
+            cells[tick * decoded.width + slot] = (quality, value);
+        }
+        Self { cells }
+    }
+
+    fn at(&self, tick: usize, slot: usize, width: usize) -> (Quality, Option<i32>) {
+        self.cells[tick * width + slot]
+    }
+}
+
+/// Logical catalog equality: sensor numbers/names and group membership as
+/// sets.  Slot order is a rewiring layout choice and does not by itself make
+/// two catalogs different for a by-number comparison.
+fn catalogs_match(left: &Catalog, right: &Catalog) -> bool {
+    if left.sensors().len() != right.sensors().len() ||
+        left.groups().len() != right.groups().len()
+    {
+        return false;
+    }
+    for (sensor_l, sensor_r) in left.sensors().zip(right.sensors()) {
+        if sensor_l.id != sensor_r.id || sensor_l.name != sensor_r.name {
+            return false;
+        }
+    }
+    for (group_l, group_r) in left.groups().zip(right.groups()) {
+        if group_l.id != group_r.id {
+            return false;
+        }
+        let members_l: BTreeSet<u16> = group_l.sensors.iter().copied().collect();
+        let members_r: BTreeSet<u16> = group_r.sensors.iter().copied().collect();
+        if members_l != members_r {
+            return false;
+        }
+    }
+    true
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DifferenceKind {
@@ -113,7 +160,7 @@ pub fn compare<L: Read + Seek, R: Read + Seek>(
             format!("{right_faults} structural findings")
         )?;
     }
-    if left.catalog() != right.catalog() {
+    if !catalogs_match(left.catalog(), right.catalog()) {
         collector.layout(
             DifferenceKind::Catalog,
             None,
@@ -131,7 +178,7 @@ pub fn compare<L: Read + Seek, R: Read + Seek>(
     for number in batches {
         let left_batch = left.batch(number).cloned();
         let right_batch = right.batch(number).cloned();
-        let (Some(a), Some(b)) = (&left_batch, &right_batch) else {
+        let (Some(batch_l), Some(batch_r)) = (&left_batch, &right_batch) else {
             collector.layout(
                 DifferenceKind::AbsentBatch,
                 Some(number),
@@ -142,7 +189,7 @@ pub fn compare<L: Read + Seek, R: Read + Seek>(
             continue;
         };
         collector.state.compared_batches += 1;
-        if a.header.grid != b.header.grid {
+        if batch_l.header.grid != batch_r.header.grid {
             let describe = |grid: crate::parcel::Grid| {
                 format!("{}:{}:{}", grid.start(), grid.step(), grid.ticks())
             };
@@ -150,19 +197,19 @@ pub fn compare<L: Read + Seek, R: Read + Seek>(
                 DifferenceKind::Grid,
                 Some(number),
                 None,
-                describe(a.header.grid),
-                describe(b.header.grid)
+                describe(batch_l.header.grid),
+                describe(batch_r.header.grid)
             )?;
             continue;
         }
-        let groups: BTreeSet<_> = a.groups
+        let groups: BTreeSet<_> = batch_l.groups
             .iter()
-            .chain(b.groups.iter())
+            .chain(batch_r.groups.iter())
             .map(|group| group.group)
             .collect();
         for group in groups {
-            let has_a = a.group(group).is_some();
-            let has_b = b.group(group).is_some();
+            let has_a = batch_l.group(group).is_some();
+            let has_b = batch_r.group(group).is_some();
             if !has_a || !has_b {
                 collector.layout(
                     DifferenceKind::AbsentGroup,
@@ -173,9 +220,15 @@ pub fn compare<L: Read + Seek, R: Read + Seek>(
                 )?;
                 continue;
             }
-            let members_left = &left.catalog().group(group).expect("validated group").sensors;
-            let members_right = &right.catalog().group(group).expect("validated group").sensors;
-            if members_left != members_right {
+            let members_left: Vec<u16> =
+                left.catalog().group(group).expect("validated group").sensors.clone();
+            let members_right: Vec<u16> =
+                right.catalog().group(group).expect("validated group").sensors.clone();
+            let set_left: BTreeSet<u16> = members_left.iter().copied().collect();
+            let set_right: BTreeSet<u16> = members_right.iter().copied().collect();
+            if set_left != set_right {
+                // A real membership change: report the ordered declarations so
+                // the reader sees which sensors belong to the group.
                 collector.layout(
                     DifferenceKind::Catalog,
                     Some(number),
@@ -185,26 +238,39 @@ pub fn compare<L: Read + Seek, R: Read + Seek>(
                 )?;
                 continue;
             }
-            let cells = (members_left.len() as u64) * u64::from(a.header.grid.ticks());
-            budget.charge(cells.saturating_mul(2), a.frame.offset)?;
-            let a = left.decode(number, group);
-            let b = right.decode(number, group);
-            match (a, b) {
-                (Ok(a), Ok(b)) => {
+            // Same sensor set, possibly in a different slot order after
+            // rewiring.  Compare every sample by sensor number and tick so a
+            // slot permutation is never read as a measurement change.
+            let width = members_left.len();
+            let cells = (width as u64) * u64::from(batch_l.header.grid.ticks());
+            budget.charge(cells.saturating_mul(2), batch_l.frame.offset)?;
+            let decoded_left = left.decode(number, group);
+            let decoded_right = right.decode(number, group);
+            match (decoded_left, decoded_right) {
+                (Ok(decoded_l), Ok(decoded_r)) => {
                     collector.state.compared_groups += 1;
-                    let sensors = &left.catalog().group(group).expect("validated group").sensors;
-                    for (first, second) in a.samples(0).zip(b.samples(0)) {
-                        collector.state.compared_cells += 1;
-                        if first != second {
-                            collector.push(Difference {
-                                kind: DifferenceKind::Cell,
-                                batch: Some(number),
-                                group: Some(group),
-                                tick: Some(first.0),
-                                sensor: Some(sensors[first.1]),
-                                left: cell(first.2, first.3),
-                                right: cell(second.2, second.3),
-                            })?;
+                    let grid_l = CellGrid::from_decoded(&decoded_l);
+                    let grid_r = CellGrid::from_decoded(&decoded_r);
+                    let slot_right: BTreeMap<u16, usize> =
+                        members_right.iter().enumerate().map(|(slot, &sensor)| (sensor, slot)).collect();
+                    let ticks = decoded_l.tick_count();
+                    for tick in 0..ticks {
+                        for (slot_left, &sensor) in members_left.iter().enumerate() {
+                            collector.state.compared_cells += 1;
+                            let slot_right_slot = slot_right[&sensor];
+                            let (quality_l, value_l) = grid_l.at(tick, slot_left, decoded_l.width);
+                            let (quality_r, value_r) = grid_r.at(tick, slot_right_slot, decoded_r.width);
+                            if (quality_l, value_l) != (quality_r, value_r) {
+                                collector.push(Difference {
+                                    kind: DifferenceKind::Cell,
+                                    batch: Some(number),
+                                    group: Some(group),
+                                    tick: Some(tick),
+                                    sensor: Some(sensor),
+                                    left: cell(quality_l, value_l),
+                                    right: cell(quality_r, value_r),
+                                })?;
+                            }
                         }
                     }
                 }
