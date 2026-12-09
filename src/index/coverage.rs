@@ -59,7 +59,6 @@ pub struct Coverage {
 impl<R: Read + Seek> Archive<R> {
     pub fn coverage(&mut self, mut options: QueryOptions) -> Result<Coverage> {
         options.only_present = false;
-        let plan = self.plan(&options)?;
         let projection = Projection::new(&options.sensors, self.catalog())?;
         let mut by_sensor = BTreeMap::new();
         for id in projection.groups() {
@@ -75,13 +74,26 @@ impl<R: Read + Seek> Archive<R> {
                 }
             }
         }
-        for entry in plan.groups {
-            let group = self.catalog().group(entry.group).expect("group exists");
-            for &sensor in &group.sensors {
-                if let Some(summary) = by_sensor.get_mut(&sensor) {
-                    summary.planned_cells = summary.planned_cells.saturating_add(
-                        entry.ticks.len() as u64
-                    );
+        if options.current {
+            // Only authoritative samples are planned; hull bytes that a newer
+            // batch shadows are not part of this view.
+            for cell in self.current_plan(&options)?.cells {
+                let group = self.catalog().group(cell.group).expect("winning group exists");
+                for &sensor in &group.sensors {
+                    if let Some(summary) = by_sensor.get_mut(&sensor) {
+                        summary.planned_cells = summary.planned_cells.saturating_add(1);
+                    }
+                }
+            }
+        } else {
+            for entry in self.plan(&options)?.groups {
+                let group = self.catalog().group(entry.group).expect("group exists");
+                for &sensor in &group.sensors {
+                    if let Some(summary) = by_sensor.get_mut(&sensor) {
+                        summary.planned_cells = summary.planned_cells.saturating_add(
+                            entry.ticks.len() as u64
+                        );
+                    }
                 }
             }
         }

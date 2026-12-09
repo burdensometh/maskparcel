@@ -16,15 +16,17 @@ MaskParcel archive engine
   maskparcel [limits] footprint ARCHIVE
   maskparcel [limits] group ARCHIVE BATCH GROUP
   maskparcel [limits] dependencies ARCHIVE [--baseline ID]
-  maskparcel [limits] query ARCHIVE FROM UNTIL [--sensors ID,ID] [--present] [--rows N]
-  maskparcel [limits] plan ARCHIVE FROM UNTIL [--sensors ID,ID] [--rows N]
-  maskparcel [limits] coverage ARCHIVE FROM UNTIL [--sensors ID,ID] [--rows N]
-  maskparcel [limits] slice ARCHIVE OUTPUT FROM UNTIL [--sensors ID,ID] [--rows N]
+  maskparcel [limits] query ARCHIVE FROM UNTIL [--sensors ID,ID] [--present] [--current] [--rows N]
+  maskparcel [limits] plan ARCHIVE FROM UNTIL [--sensors ID,ID] [--current] [--rows N]
+  maskparcel [limits] coverage ARCHIVE FROM UNTIL [--sensors ID,ID] [--current] [--rows N]
+  maskparcel [limits] slice ARCHIVE OUTPUT FROM UNTIL [--sensors ID,ID] [--current] [--rows N]
   maskparcel [limits] compare LEFT RIGHT [--details N]
 
 Input '-' reads text from standard input for pack.
 Output '-' writes unpacked text to standard output for unpack.
 Time bounds are signed integer ticks in a half-open interval.
+--current resolves each group and sampling instant to the greatest batch number;
+  without it every batch record remains visible as history.
 Limit flags precede the command: --archive-bytes --frame-bytes --frames
   --cells --ticks --sensors --groups --baselines --batches --entries --max-rows --work-cells.
 See FORMAT.md for the wire format and README.md for the import grammar.
@@ -251,7 +253,7 @@ pub fn parse(values: &[String]) -> Result<Options> {
             },
         "query" | "plan" | "coverage" => {
             let input = archive_path(&mut args, "archive input")?;
-            let query = query_options(&mut args, &limits, operation == "query")?;
+            let query = query_options(&mut args, &limits, operation == "query", true)?;
             match operation {
                 "query" => Command::Query { input, query },
                 "plan" => Command::Plan { input, query },
@@ -262,7 +264,7 @@ pub fn parse(values: &[String]) -> Result<Options> {
             Command::Slice {
                 input: archive_path(&mut args, "archive input")?,
                 output: archive_path(&mut args, "archive output")?,
-                query: query_options(&mut args, &limits, false)?,
+                query: query_options(&mut args, &limits, false, true)?,
             },
         "compare" =>
             Command::Compare {
@@ -289,13 +291,14 @@ fn archive_path(args: &mut Args<'_>, field: &str) -> Result<String> {
 fn query_options(
     args: &mut Args<'_>,
     limits: &Limits,
-    accepts_present: bool
-) -> Result<QueryOptions> {
-    let from = args.number("window start")?;
+    accepts_present: bool,
+    accepts_current: bool
+) -> Result<QueryOptions> {    let from = args.number("window start")?;
     let until = args.number("window end")?;
     let mut selected = Selection::All;
     let mut rows = limits.rows;
     let mut only_present = false;
+    let mut current = false;
     let mut seen = BTreeSet::new();
     while args.peek().is_some() {
         let option = args.next("query option")?;
@@ -323,6 +326,9 @@ fn query_options(
             "--present" if accepts_present => {
                 only_present = true;
             }
+            "--current" if accepts_current => {
+                current = true;
+            }
             _ => {
                 return Err(invalid(format!("unexpected query option {option}")));
             }
@@ -334,6 +340,7 @@ fn query_options(
         sensors: selected,
         only_present,
         row_limit: rows,
+        current,
     })
 }
 

@@ -63,6 +63,9 @@ pub struct QueryOptions {
     pub sensors: Selection,
     pub only_present: bool,
     pub row_limit: usize,
+    /// When set, emit one authoritative sample per group and instant instead
+    /// of every batch record. History remains the default.
+    pub current: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -93,6 +96,17 @@ pub struct Plan {
     pub planning: PlanningWork,
 }
 
+impl From<super::CurrentPlan> for Plan {
+    fn from(current: super::CurrentPlan) -> Self {
+        Self {
+            groups: current.groups,
+            candidate_batches: current.candidate_batches,
+            cells_upper_bound: current.cells_upper_bound,
+            planning: current.planning,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct QueryReport {
     pub candidate_batches: usize,
@@ -113,6 +127,13 @@ impl QueryReport {
 
 impl<R: Read + Seek> Archive<R> {
     pub fn plan(&self, options: &QueryOptions) -> Result<Plan> {
+        if options.current {
+            return Ok(self.current_plan(options)?.into());
+        }
+        self.plan_history(options)
+    }
+
+    fn plan_history(&self, options: &QueryOptions) -> Result<Plan> {
         let projection = Projection::new(&options.sensors, self.catalog())?;
         cap(options.row_limit, self.limits().rows, 0, "requested row limit")?;
         let mut plan = Plan {
@@ -163,6 +184,17 @@ impl<R: Read + Seek> Archive<R> {
     }
 
     pub fn query(
+        &mut self,
+        options: &QueryOptions,
+        output: impl FnMut(Row) -> Result<()>
+    ) -> Result<QueryReport> {
+        if options.current {
+            return self.query_current(options, output);
+        }
+        self.query_history(options, output)
+    }
+
+    fn query_history(
         &mut self,
         options: &QueryOptions,
         mut output: impl FnMut(Row) -> Result<()>

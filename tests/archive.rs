@@ -7,6 +7,39 @@ use std::io::Cursor;
 
 const INPUT: &[u8] = include_bytes!("../samples/round.txt");
 
+const OVERLAP: &[u8] = b"\
+sensor 7 temp
+sensor 3 pressure
+sensor 19 rotation
+group 4 7,3
+group 9 19
+batch 17 -5 3 3
+data 4 raw PPDSPS 0,11,22
+data 9 raw PDO -17
+end
+batch 18 -2 2 2
+data 4 raw ODSP 6
+data 9 rle SP 8
+end
+batch 20 -8 4 3
+data 4 raw SPOOPS 5,6
+end
+batch 30 -2 2 2
+data 4 raw PPSD 77,88
+data 9 raw PD -3
+end
+";
+
+fn encoded_overlap() -> Vec<u8> {
+    import(Cursor::new(OVERLAP), Vec::new(), &Limits::default()).unwrap()
+}
+
+fn current(from: i64, until: i64, sensors: &[u16]) -> QueryOptions {
+    let mut options = opts(from, until, sensors);
+    options.current = true;
+    options
+}
+
 fn encoded() -> Vec<u8> {
     import(Cursor::new(INPUT), Vec::new(), &Limits::default()).unwrap()
 }
@@ -25,6 +58,7 @@ fn opts(from: i64, until: i64, sensors: &[u16]) -> QueryOptions {
         },
         only_present: false,
         row_limit: 1_000_000,
+        current: false,
     }
 }
 
@@ -189,4 +223,106 @@ fn flattened_round_trip_keeps_logical_data() {
     assert_eq!(result.compared_cells, 15);
     assert_eq!(result.observed_differences, 0);
     assert!(differences.is_empty());
+}
+
+#[test]
+fn current_picks_newest_batch_per_group_and_instant() {
+    use Quality::{ Dropped, Present, Sensor, Suppressed };
+    let mut archive = open(encoded_overlap());
+    let (rows, report) = query(&mut archive, &current(-9, 3, &[]));
+    assert!(report.is_complete());
+    let actual: Vec<_> = rows
+        .iter()
+        .map(|row| (row.time, row.batch, row.group, row.sensor, row.quality, row.value))
+        .collect();
+    assert_eq!(
+        actual,
+        vec![
+            (-8, 20, 4, 7, Sensor, None),
+            (-8, 20, 4, 3, Present, Some(5)),
+            (-5, 17, 4, 7, Present, Some(0)),
+            (-5, 17, 4, 3, Present, Some(11)),
+            (-5, 17, 9, 19, Present, Some(-17)),
+            (-4, 20, 4, 7, Suppressed, None),
+            (-4, 20, 4, 3, Suppressed, None),
+            (-2, 30, 4, 7, Present, Some(77)),
+            (-2, 30, 4, 3, Present, Some(88)),
+            (-2, 30, 9, 19, Present, Some(-3)),
+            (0, 30, 4, 7, Sensor, None),
+            (0, 30, 4, 3, Dropped, None),
+            (0, 30, 9, 19, Dropped, None),
+            (1, 17, 4, 7, Present, Some(22)),
+            (1, 17, 4, 3, Sensor, None),
+            (1, 17, 9, 19, Suppressed, None)
+        ]
+    );
+}
+
+#[test]
+fn history_keeps_each_batch_record() {
+    let mut archive = open(encoded_overlap());
+    let (rows, _) = query(&mut archive, &opts(-9, 3, &[7]));
+    let times: Vec<_> = rows.iter().map(|row| (row.time, row.batch)).collect();
+    assert_eq!(
+        times,
+        vec![(-8, 20), (-4, 20), (0, 20), (-5, 17), (-2, 17), (1, 17), (-2, 18), (0, 18), (-2, 30), (0, 30)]
+    );
+}
+
+#[test]
+fn current_coverage_and_plan_agree_with_rows() {
+    let mut archive = open(encoded_overlap());
+    let coverage = archive.coverage(current(-9, 3, &[])).unwrap();
+    assert!(coverage.complete);
+    assert_eq!(
+        coverage.sensors.iter().map(|sensor| (sensor.sensor, sensor.planned_cells, sensor.decoded_cells)).collect::<Vec<_>>(),
+        vec![(3, 6, 6), (7, 6, 6), (19, 4, 4)]
+    );
+    let plan = archive.plan(&current(-9, 3, &[])).unwrap();
+    assert_eq!(plan.cells_upper_bound, 16);
+    assert_eq!(plan.planning.matching_grids, 4);
+}
+
+#[test]
+fn broken_authoritative_group_is_reported_not_masked() {
+    let mut bytes = encoded_overlap();
+    let batch = open(bytes.clone()).batch(30).unwrap().frame;
+    let group = open(bytes.clone())
+        .batch(30)
+        .unwrap()
+        .group(4)
+        .unwrap()
+        .relative;
+    bytes[(batch.body() as usize) + group] ^= 1;
+    let mut archive = open(bytes);
+    let (rows, report) = query(&mut archive, &current(-9, 3, &[7]));
+    assert_eq!(report.findings.len(), 1);
+    assert_eq!(report.findings[0].location, maskparcel::index::Location::Group(30, 4, None));
+    assert_eq!(
+        rows.iter().map(|row| (row.time, row.batch)).collect::<Vec<_>>(),
+        vec![(-8, 20), (-5, 17), (-4, 20), (1, 17)]
+    );
+    let (history, report) = query(&mut archive, &opts(-9, 3, &[7]));
+    assert_eq!(history.len(), 8);
+    assert_eq!(report.findings.len(), 1);
+}
+
+#[test]
+fn current_slice_reopens_to_the_same_view() {
+    let mut archive = open(encoded_overlap());
+    let options = current(-9, 3, &[]);
+    let expected = query(&mut archive, &options).0;
+    let mut output = Vec::new();
+    let report = slice_archive(&mut archive, &mut output, &options).unwrap();
+    assert_eq!(report.batches, 3);
+    let mut sliced = open(output);
+    let (actual, report) = query(&mut sliced, &options);
+    assert_eq!(actual, expected);
+    assert!(report.is_complete());
+    let coverage = sliced.coverage(options).unwrap();
+    assert!(coverage.complete);
+    assert_eq!(
+        coverage.sensors.iter().map(|sensor| (sensor.sensor, sensor.planned_cells)).collect::<Vec<_>>(),
+        vec![(3, 6), (7, 6), (19, 4)]
+    );
 }
