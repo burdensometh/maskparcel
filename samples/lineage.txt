@@ -1,0 +1,20 @@
+# Baseline lineage for one device: each generation references the previous
+# one instead of restating every quality symbol.
+sensor 7 temp
+sensor 3 pressure
+group 4 7,3
+# Generation 1 is a standalone baseline with a fully packed mask.
+base 50 4 3 PSDPOD
+# Generation 2 chains to 50; only the changed cells are stored as XOR delta.
+base 51 4 3 50 PSDPPD
+# Generation 3 chains to 51.
+base 52 4 3 51 PSSPOD
+batch 27 -5 3 3
+# A sampled group references the exact third-generation baseline number.
+data 4 ref:52 PSSPOD 0,11
+end
+# An unrelated branch with its own standalone baseline stays independent.
+base 60 4 2 PPPP
+batch 28 4 2 2
+data 4 ref:60 PPPP 1,2,3,4
+end

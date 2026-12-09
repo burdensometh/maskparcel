@@ -1,11 +1,10 @@
-use maskparcel::bits::{ cap, Code, Fault, Limits, Result };
-use maskparcel::index::{ QueryOptions, Selection };
+use maskparcel::bits::{cap, Code, Fault, Limits, Result};
+use maskparcel::index::{QueryOptions, Selection};
 use maskparcel::parcel::Window;
 use std::collections::BTreeSet;
 use std::str::FromStr;
 
-pub const HELP: &str =
-    "\
+pub const HELP: &str = "\
 MaskParcel archive engine
 
   maskparcel [limits] pack INPUT OUTPUT
@@ -26,7 +25,8 @@ Input '-' reads text from standard input for pack.
 Output '-' writes unpacked text to standard output for unpack.
 Time bounds are signed integer ticks in a half-open interval.
 Limit flags precede the command: --archive-bytes --frame-bytes --frames
-  --cells --ticks --sensors --groups --baselines --batches --entries --max-rows --work-cells.
+  --cells --ticks --sensors --groups --baselines --batches --entries --max-rows
+  --work-cells --lineage-depth.
 See FORMAT.md for the wire format and README.md for the import grammar.
 ";
 
@@ -105,7 +105,8 @@ fn invalid(detail: impl Into<String>) -> Fault {
 
 impl<'a> Args<'a> {
     fn next(&mut self, field: &str) -> Result<&'a str> {
-        let (head, rest) = self.rest
+        let (head, rest) = self
+            .rest
             .split_first()
             .ok_or_else(|| invalid(format!("missing {field}")))?;
         self.rest = rest;
@@ -118,7 +119,9 @@ impl<'a> Args<'a> {
 
     fn number<T: FromStr>(&mut self, field: &str) -> Result<T> {
         let value = self.next(field)?;
-        value.parse().map_err(|_| invalid(format!("{field} has invalid value {value}")))
+        value
+            .parse()
+            .map_err(|_| invalid(format!("{field} has invalid value {value}")))
     }
 
     fn peek(&self) -> Option<&str> {
@@ -191,6 +194,9 @@ pub fn parse(values: &[String]) -> Result<Options> {
             "--work-cells" => {
                 limits.work_cells = args.number(flag)?;
             }
+            "--lineage-depth" => {
+                limits.lineage_depth = args.number(flag)?;
+            }
             _ => {
                 return Err(invalid(format!("unknown global limit {flag}")));
             }
@@ -198,57 +204,52 @@ pub fn parse(values: &[String]) -> Result<Options> {
     }
     validate_limits(&limits)?;
     let Some(_) = args.peek() else {
-        return Ok(Options { command: Command::Help, limits });
+        return Ok(Options {
+            command: Command::Help,
+            limits,
+        });
     };
     let operation = args.next("command")?;
     let command = match operation {
         "help" | "--help" | "-h" => Command::Help,
         "version" | "--version" | "-V" => Command::Version,
-        "pack" =>
-            Command::Pack {
-                input: args.word("text input")?,
-                output: archive_path(&mut args, "archive output")?,
+        "pack" => Command::Pack {
+            input: args.word("text input")?,
+            output: archive_path(&mut args, "archive output")?,
+        },
+        "unpack" => Command::Unpack {
+            input: archive_path(&mut args, "archive input")?,
+            output: args.word("text output")?,
+            keep: !args.take_flag("--flatten"),
+        },
+        "reindex" => Command::Reindex {
+            input: archive_path(&mut args, "archive input")?,
+            output: archive_path(&mut args, "archive output")?,
+        },
+        "check" => Command::Check {
+            input: archive_path(&mut args, "archive input")?,
+            details: detail_count(&mut args, &limits)?,
+        },
+        "footprint" => Command::Footprint {
+            input: archive_path(&mut args, "archive input")?,
+        },
+        "manifest" => Command::Manifest {
+            input: archive_path(&mut args, "archive input")?,
+            entries: args.take_flag("--entries"),
+        },
+        "group" => Command::Group {
+            input: archive_path(&mut args, "archive input")?,
+            batch: args.number("batch number")?,
+            group: args.number("group number")?,
+        },
+        "dependencies" => Command::Dependencies {
+            input: archive_path(&mut args, "archive input")?,
+            id: if args.take_flag("--baseline") {
+                Some(args.number("baseline number")?)
+            } else {
+                None
             },
-        "unpack" =>
-            Command::Unpack {
-                input: archive_path(&mut args, "archive input")?,
-                output: args.word("text output")?,
-                keep: !args.take_flag("--flatten"),
-            },
-        "reindex" =>
-            Command::Reindex {
-                input: archive_path(&mut args, "archive input")?,
-                output: archive_path(&mut args, "archive output")?,
-            },
-        "check" =>
-            Command::Check {
-                input: archive_path(&mut args, "archive input")?,
-                details: detail_count(&mut args, &limits)?,
-            },
-        "footprint" =>
-            Command::Footprint {
-                input: archive_path(&mut args, "archive input")?,
-            },
-        "manifest" =>
-            Command::Manifest {
-                input: archive_path(&mut args, "archive input")?,
-                entries: args.take_flag("--entries"),
-            },
-        "group" =>
-            Command::Group {
-                input: archive_path(&mut args, "archive input")?,
-                batch: args.number("batch number")?,
-                group: args.number("group number")?,
-            },
-        "dependencies" =>
-            Command::Dependencies {
-                input: archive_path(&mut args, "archive input")?,
-                id: if args.take_flag("--baseline") {
-                    Some(args.number("baseline number")?)
-                } else {
-                    None
-                },
-            },
+        },
         "query" | "plan" | "coverage" => {
             let input = archive_path(&mut args, "archive input")?;
             let query = query_options(&mut args, &limits, operation == "query")?;
@@ -258,18 +259,16 @@ pub fn parse(values: &[String]) -> Result<Options> {
                 _ => Command::Coverage { input, query },
             }
         }
-        "slice" =>
-            Command::Slice {
-                input: archive_path(&mut args, "archive input")?,
-                output: archive_path(&mut args, "archive output")?,
-                query: query_options(&mut args, &limits, false)?,
-            },
-        "compare" =>
-            Command::Compare {
-                left: archive_path(&mut args, "left archive")?,
-                right: archive_path(&mut args, "right archive")?,
-                details: detail_count(&mut args, &limits)?,
-            },
+        "slice" => Command::Slice {
+            input: archive_path(&mut args, "archive input")?,
+            output: archive_path(&mut args, "archive output")?,
+            query: query_options(&mut args, &limits, false)?,
+        },
+        "compare" => Command::Compare {
+            left: archive_path(&mut args, "left archive")?,
+            right: archive_path(&mut args, "right archive")?,
+            details: detail_count(&mut args, &limits)?,
+        },
         other => {
             return Err(invalid(format!("unknown command {other}")));
         }
@@ -289,7 +288,7 @@ fn archive_path(args: &mut Args<'_>, field: &str) -> Result<String> {
 fn query_options(
     args: &mut Args<'_>,
     limits: &Limits,
-    accepts_present: bool
+    accepts_present: bool,
 ) -> Result<QueryOptions> {
     let from = args.number("window start")?;
     let until = args.number("window end")?;
@@ -355,6 +354,9 @@ fn validate_limits(limits: &Limits) -> Result<()> {
     if limits.archive_bytes > ceilings.archive_bytes {
         return Err(invalid("archive byte limit can only be lowered"));
     }
+    if limits.lineage_depth == 0 {
+        return Err(invalid("lineage depth must be positive"));
+    }
     for (name, value, ceiling) in [
         ("frame bytes", limits.frame_bytes, ceilings.frame_bytes),
         ("frames", limits.frame_count, ceilings.frame_count),
@@ -364,8 +366,17 @@ fn validate_limits(limits: &Limits) -> Result<()> {
         ("groups", limits.groups, ceilings.groups),
         ("baselines", limits.baselines, ceilings.baselines),
         ("batches", limits.batches, ceilings.batches),
-        ("directory entries", limits.directory_entries, ceilings.directory_entries),
+        (
+            "directory entries",
+            limits.directory_entries,
+            ceilings.directory_entries,
+        ),
         ("rows", limits.rows, ceilings.rows),
+        (
+            "lineage depth",
+            limits.lineage_depth,
+            ceilings.lineage_depth,
+        ),
     ] {
         if value > ceiling {
             return Err(invalid(format!("{name} limit {value} exceeds {ceiling}")));

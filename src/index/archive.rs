@@ -1,10 +1,10 @@
-use super::{ Directory, Entry };
 use super::intervals::Intervals;
-use crate::baseline::{ BaselineBook, Registered };
-use crate::bits::{ cap, read_start, Code, Fault, Frame, FrameIter, FrameKind, Limits, Result };
-use crate::parcel::{ decode_group, read_batch, Batch, Catalog, DecodedGroup, GroupSpan };
-use std::collections::{ BTreeMap, BTreeSet };
-use std::io::{ Read, Seek };
+use super::{Directory, Entry};
+use crate::baseline::{BaselineBook, Registered};
+use crate::bits::{cap, read_start, Code, Fault, Frame, FrameIter, FrameKind, Limits, Result};
+use crate::parcel::{decode_group, read_batch, Batch, Catalog, DecodedGroup, GroupSpan};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Seek};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Location {
@@ -73,7 +73,11 @@ impl<R: Read + Seek> Archive<R> {
             .next(&mut input, &limits)?
             .ok_or_else(|| Fault::new(Code::Layout, length, "catalog frame is missing"))?;
         if first.kind != FrameKind::Catalog {
-            return Err(Fault::new(Code::Layout, first.offset, "catalog must be the first frame"));
+            return Err(Fault::new(
+                Code::Layout,
+                first.offset,
+                "catalog must be the first frame",
+            ));
         }
         let catalog = Catalog::read(&first.read_verified(&mut input)?, first.body(), &limits)?;
         let mut archive = Self {
@@ -123,12 +127,10 @@ impl<R: Read + Seek> Archive<R> {
                 }
             };
             if footer.is_some() {
-                self.findings.push(
-                    Finding::new(
-                        Location::Archive,
-                        Fault::new(Code::Layout, frame.offset, "frame appears after directory")
-                    )
-                );
+                self.findings.push(Finding::new(
+                    Location::Archive,
+                    Fault::new(Code::Layout, frame.offset, "frame appears after directory"),
+                ));
                 self.scan_halted = true;
                 break;
             }
@@ -138,17 +140,30 @@ impl<R: Read + Seek> Archive<R> {
             }
             match frame.kind {
                 FrameKind::Catalog => {
-                    self.findings.push(
-                        Finding::new(
-                            Location::Frame(frame.sequence),
-                            Fault::new(Code::Layout, frame.offset, "duplicate catalog frame")
-                        )
-                    );
+                    self.findings.push(Finding::new(
+                        Location::Frame(frame.sequence),
+                        Fault::new(Code::Layout, frame.offset, "duplicate catalog frame"),
+                    ));
                 }
                 FrameKind::Baseline => {
                     baseline_frames += 1;
-                    cap(baseline_frames, self.limits.baselines, frame.offset, "baseline frames")?;
+                    cap(
+                        baseline_frames,
+                        self.limits.baselines,
+                        frame.offset,
+                        "baseline frames",
+                    )?;
                     self.add_baseline(frame)?;
+                }
+                FrameKind::ChainedBaseline => {
+                    baseline_frames += 1;
+                    cap(
+                        baseline_frames,
+                        self.limits.baselines,
+                        frame.offset,
+                        "baseline frames",
+                    )?;
+                    self.add_chained_baseline(frame)?;
                 }
                 FrameKind::Batch => {
                     batches += 1;
@@ -170,17 +185,48 @@ impl<R: Read + Seek> Archive<R> {
             Ok(record) => {
                 self.registered.push(record);
                 self.directory.push_entries(
-                    std::iter::once(
-                        Entry::baseline(record.identity.id, record.identity.geometry.group, frame)
-                    ),
+                    std::iter::once(Entry::baseline(
+                        record.identity.id,
+                        record.identity.geometry.group,
+                        frame,
+                    )),
                     &self.limits,
-                    frame.offset
+                    frame.offset,
                 )?;
             }
             Err(fault) if fault.code == Code::Limit => {
                 return Err(fault);
             }
-            Err(fault) => self.findings.push(Finding::new(Location::Frame(frame.sequence), fault)),
+            Err(fault) => self
+                .findings
+                .push(Finding::new(Location::Frame(frame.sequence), fault)),
+        }
+        Ok(())
+    }
+
+    fn add_chained_baseline(&mut self, frame: Frame) -> Result<()> {
+        match self
+            .baselines
+            .add_chain(&mut self.input, frame, &self.limits)
+        {
+            Ok(record) => {
+                self.registered.push(record);
+                self.directory.push_entries(
+                    std::iter::once(Entry::baseline(
+                        record.identity.id,
+                        record.identity.geometry.group,
+                        frame,
+                    )),
+                    &self.limits,
+                    frame.offset,
+                )?;
+            }
+            Err(fault) if fault.code == Code::Limit => {
+                return Err(fault);
+            }
+            Err(fault) => self
+                .findings
+                .push(Finding::new(Location::Frame(frame.sequence), fault)),
         }
         Ok(())
     }
@@ -189,7 +235,8 @@ impl<R: Read + Seek> Archive<R> {
         let batch = match read_batch(&mut self.input, frame, &self.catalog, &self.limits) {
             Ok(batch) => batch,
             Err(fault) => {
-                self.findings.push(Finding::new(Location::Frame(frame.sequence), fault));
+                self.findings
+                    .push(Finding::new(Location::Frame(frame.sequence), fault));
                 return Ok(());
             }
         };
@@ -197,12 +244,10 @@ impl<R: Read + Seek> Archive<R> {
         let number = batch.header.id;
         if duplicate_ids.contains(&number) || self.batches.remove(&number).is_some() {
             duplicate_ids.insert(number);
-            self.findings.push(
-                Finding::new(
-                    Location::Batch(number),
-                    Fault::new(Code::Duplicate, frame.body(), "batch number is repeated")
-                )
-            );
+            self.findings.push(Finding::new(
+                Location::Batch(number),
+                Fault::new(Code::Duplicate, frame.body(), "batch number is repeated"),
+            ));
         } else {
             self.batches.insert(number, batch);
         }
@@ -211,12 +256,10 @@ impl<R: Read + Seek> Archive<R> {
 
     fn check_directory(&mut self, frame: Option<Frame>) {
         let Some(frame) = frame else {
-            self.findings.push(
-                Finding::new(
-                    Location::Directory,
-                    Fault::new(Code::Index, self.content_end, "directory frame is missing")
-                )
-            );
+            self.findings.push(Finding::new(
+                Location::Directory,
+                Fault::new(Code::Index, self.content_end, "directory frame is missing"),
+            ));
             return;
         };
         let result = frame.read_verified(&mut self.input).and_then(|data| {
@@ -226,7 +269,8 @@ impl<R: Read + Seek> Archive<R> {
         self.directory_state = match result {
             Ok(()) => DirectoryState::Verified,
             Err(fault) => {
-                self.findings.push(Finding::new(Location::Directory, fault.clone()));
+                self.findings
+                    .push(Finding::new(Location::Directory, fault.clone()));
                 DirectoryState::Rebuilt(fault)
             }
         };
@@ -264,6 +308,10 @@ impl<R: Read + Seek> Archive<R> {
         &self.registered
     }
 
+    pub fn baseline_book(&self) -> &BaselineBook {
+        &self.baselines
+    }
+
     pub fn batches(&self) -> impl Iterator<Item = &Batch> {
         self.ordered.iter().map(move |id| &self.batches[id])
     }
@@ -291,27 +339,37 @@ impl<R: Read + Seek> Archive<R> {
     pub(crate) fn decode_detached(
         &mut self,
         batch: &Batch,
-        span: &GroupSpan
+        span: &GroupSpan,
     ) -> Result<DecodedGroup> {
-        decode_group(&mut self.input, &self.catalog, &self.baselines, batch, span, &self.limits)
+        decode_group(
+            &mut self.input,
+            &self.catalog,
+            &self.baselines,
+            batch,
+            span,
+            &self.limits,
+        )
     }
 
     pub fn decode(&mut self, id: u32, group: u16) -> Result<DecodedGroup> {
-        let batch = self.batches
-            .get(&id)
-            .ok_or_else(|| {
-                Fault::new(Code::Layout, 0, format!("unknown or ambiguous batch {id}"))
-            })?;
-        let span = batch
-            .group(group)
-            .ok_or_else(|| {
-                Fault::new(
-                    Code::Layout,
-                    batch.frame.body(),
-                    format!("batch {id} has no group {group}")
-                )
-            })?;
-        decode_group(&mut self.input, &self.catalog, &self.baselines, batch, span, &self.limits)
+        let batch = self.batches.get(&id).ok_or_else(|| {
+            Fault::new(Code::Layout, 0, format!("unknown or ambiguous batch {id}"))
+        })?;
+        let span = batch.group(group).ok_or_else(|| {
+            Fault::new(
+                Code::Layout,
+                batch.frame.body(),
+                format!("batch {id} has no group {group}"),
+            )
+        })?;
+        decode_group(
+            &mut self.input,
+            &self.catalog,
+            &self.baselines,
+            batch,
+            span,
+            &self.limits,
+        )
     }
 
     pub fn baseline_usage(&self) -> BTreeMap<u32, Vec<(u32, u16)>> {
@@ -319,7 +377,9 @@ impl<R: Read + Seek> Archive<R> {
         for batch in self.batches() {
             for group in &batch.groups {
                 if let Some(baseline) = group.baseline {
-                    uses.entry(baseline).or_default().push((batch.header.id, group.group));
+                    uses.entry(baseline)
+                        .or_default()
+                        .push((batch.header.id, group.group));
                 }
             }
         }

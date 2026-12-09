@@ -1,10 +1,10 @@
 use crate::baseline::Reference;
-use crate::bits::{ Code, Fault };
-use crate::index::{ Archive, DirectoryState, Finding, Location };
+use crate::bits::{Code, Fault};
+use crate::index::{Archive, DirectoryState, Finding, Location};
 use crate::mask::Tally;
-use crate::parcel::{ Batch, DecodeWork, DecodedGroup };
+use crate::parcel::{Batch, DecodeWork, DecodedGroup};
 use std::collections::BTreeMap;
-use std::io::{ Read, Seek };
+use std::io::{Read, Seek};
 
 #[derive(Clone, Debug, Default)]
 pub struct AuditStats {
@@ -36,8 +36,11 @@ impl Audit {
     }
 
     pub fn data_is_healthy(&self) -> bool {
-        !self.scan_halted &&
-            self.findings.iter().all(|finding| finding.location == Location::Directory)
+        !self.scan_halted
+            && self
+                .findings
+                .iter()
+                .all(|finding| finding.location == Location::Directory)
     }
 }
 
@@ -102,6 +105,7 @@ pub fn audit<R: Read + Seek>(archive: &mut Archive<R>) -> Audit {
         ..AuditStats::default()
     };
     let mut budget = DecodeWork::new(limits.work_cells);
+    let book = archive.baseline_book().clone();
     for record in references {
         let geometry = record.identity.geometry;
         if let Ok(cells) = geometry.cells(&limits, record.frame.body()) {
@@ -111,20 +115,20 @@ pub fn audit<R: Read + Seek>(archive: &mut Archive<R>) -> Audit {
             }
             stats.work_cells = budget.used();
         }
-        let result = record
-            .read(archive.input_mut(), &limits)
-            .and_then(|reference| { validate_baseline(archive, &reference, record.frame.body()) });
+        let result = book
+            .audit_read(archive.input_mut(), record.identity.id, &limits)
+            .and_then(|reference| validate_baseline(archive, &reference, record.frame.body()));
         if let Err(fault) = result {
             findings.push(Finding::new(Location::Baseline(record.identity.id), fault));
         }
     }
 
-    let kept: Vec<_> = archive
-        .batches()
-        .map(|batch| batch.header.id)
-        .collect();
+    let kept: Vec<_> = archive.batches().map(|batch| batch.header.id).collect();
     'batches: for id in kept {
-        let batch = archive.batch(id).expect("batch retained in archive").clone();
+        let batch = archive
+            .batch(id)
+            .expect("batch retained in archive")
+            .clone();
         stats.batch_records += 1;
         if let Err(fault) = batch.frame.verify(archive.input_mut()) {
             findings.push(Finding::new(Location::Batch(id), fault));
@@ -134,10 +138,14 @@ pub fn audit<R: Read + Seek>(archive: &mut Archive<R>) -> Audit {
                 .catalog()
                 .group(span.group)
                 .expect("group has been catalog-checked")
-                .sensors.len() as u64;
+                .sensors
+                .len() as u64;
             let cost = width * u64::from(batch.header.grid.ticks());
             if let Err(fault) = budget.charge(cost, batch.frame.body() + (span.relative as u64)) {
-                findings.push(Finding::new(Location::Group(id, span.group, span.baseline), fault));
+                findings.push(Finding::new(
+                    Location::Group(id, span.group, span.baseline),
+                    fault,
+                ));
                 break 'batches;
             }
             stats.work_cells = budget.used();
@@ -149,19 +157,19 @@ pub fn audit<R: Read + Seek>(archive: &mut Archive<R>) -> Audit {
                     stats.healthy_groups += 1;
                 }
                 Err(fault) => {
-                    let is_dependency_fault =
-                        span.baseline.is_some() &&
-                        (fault.code == Code::Reference ||
-                            fault.code == Code::Duplicate ||
-                            fault.offset < batch.frame.body());
+                    let is_dependency_fault = span.baseline.is_some()
+                        && (fault.code == Code::Reference
+                            || fault.code == Code::Duplicate
+                            || fault.offset < batch.frame.body());
                     if is_dependency_fault {
                         stats.blocked_groups += 1;
                     } else {
                         stats.rejected_groups += 1;
                     }
-                    findings.push(
-                        Finding::new(Location::Group(id, span.group, span.baseline), fault)
-                    );
+                    findings.push(Finding::new(
+                        Location::Group(id, span.group, span.baseline),
+                        fault,
+                    ));
                 }
             }
         }
@@ -179,17 +187,15 @@ pub fn audit<R: Read + Seek>(archive: &mut Archive<R>) -> Audit {
 fn validate_baseline<R: Read + Seek>(
     archive: &Archive<R>,
     reference: &Reference,
-    offset: u64
+    offset: u64,
 ) -> crate::bits::Result<()> {
     let geometry = reference.identity.geometry;
     if archive.catalog().group_width(geometry.group, offset)? != geometry.width {
-        return Err(
-            Fault::new(
-                Code::Layout,
-                offset,
-                "baseline declares a different width than its sensor group"
-            )
-        );
+        return Err(Fault::new(
+            Code::Layout,
+            offset,
+            "baseline declares a different width than its sensor group",
+        ));
     }
     Ok(())
 }

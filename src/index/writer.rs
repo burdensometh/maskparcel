@@ -1,9 +1,9 @@
-use super::{ Directory, Entry };
-use crate::baseline::{ encode_reference, Geometry, Reference };
-use crate::bits::{ cap, Code, Fault, FrameKind, Limits, Result };
-use crate::parcel::{ consume, encode_batch, read_batch, Catalog, FrameSink, TextEvent };
-use std::collections::{ BTreeMap, BTreeSet };
-use std::io::{ BufRead, Cursor, Write };
+use super::{Directory, Entry};
+use crate::baseline::{encode_chain, encode_reference, Geometry, Reference};
+use crate::bits::{cap, Code, Fault, FrameKind, Limits, Result};
+use crate::parcel::{consume, encode_batch, read_batch, Catalog, FrameSink, TextEvent};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, Cursor, Write};
 
 pub fn import<R: BufRead, W: Write>(source: R, target: W, limits: &Limits) -> Result<W> {
     let mut importer = ParcelWriter::start(target, limits)?;
@@ -52,7 +52,11 @@ impl<'a, W: Write> ParcelWriter<'a, W> {
 
     fn ready(&self) -> Result<()> {
         if self.unusable {
-            return Err(Fault::new(Code::Layout, 0, "cannot append to a failed archive writer"));
+            return Err(Fault::new(
+                Code::Layout,
+                0,
+                "cannot append to a failed archive writer",
+            ));
         }
         Ok(())
     }
@@ -66,36 +70,38 @@ impl<'a, W: Write> ParcelWriter<'a, W> {
             TextEvent::Reference(reference) => self.reference(reference)?,
             TextEvent::Batch(header, groups) => {
                 if self.batches.contains(&header.id) {
-                    return Err(
-                        Fault::new(
-                            Code::Duplicate,
-                            0,
-                            format!("batch {} already exists", header.id)
-                        )
-                    );
+                    return Err(Fault::new(
+                        Code::Duplicate,
+                        0,
+                        format!("batch {} already exists", header.id),
+                    ));
                 }
-                cap(self.batches.len() + 1, self.limits.batches, 0, "batch count")?;
-                let catalog = self.catalog
-                    .as_ref()
-                    .ok_or_else(||
-                        Fault::new(Code::Layout, 0, "catalog must precede all batches")
-                    )?;
+                cap(
+                    self.batches.len() + 1,
+                    self.limits.batches,
+                    0,
+                    "batch count",
+                )?;
+                let catalog = self.catalog.as_ref().ok_or_else(|| {
+                    Fault::new(Code::Layout, 0, "catalog must precede all batches")
+                })?;
                 let bytes = encode_batch(header, &groups, catalog, self.limits, |id, expected| {
-                    let reference = self.references
-                        .get(&id)
-                        .ok_or_else(||
-                            Fault::new(
-                                Code::Reference,
-                                0,
-                                format!("baseline {id} was not declared")
-                            )
-                        )?;
+                    let reference = self.references.get(&id).ok_or_else(|| {
+                        Fault::new(
+                            Code::Reference,
+                            0,
+                            format!("baseline {id} was not declared"),
+                        )
+                    })?;
                     check_geometry(reference, expected)?;
                     Ok(&reference.mask)
                 })?;
                 let frame = self.sink.append(FrameKind::Batch, &bytes)?;
                 // Decode the table using the same coordinate contract as the archive scanner.
-                let mut data = BodyAtOffset { bytes: Cursor::new(bytes), origin: frame.body() };
+                let mut data = BodyAtOffset {
+                    bytes: Cursor::new(bytes),
+                    origin: frame.body(),
+                };
                 let batch = read_batch(&mut data, frame, catalog, self.limits)?;
                 self.directory.push_batch(&batch, self.limits)?;
                 self.batches.insert(header.id);
@@ -107,19 +113,47 @@ impl<'a, W: Write> ParcelWriter<'a, W> {
     fn reference(&mut self, reference: Reference) -> Result<()> {
         let identity = reference.identity;
         if self.references.contains_key(&identity.id) {
-            return Err(
-                Fault::new(Code::Duplicate, 0, format!("baseline {} already exists", identity.id))
-            );
+            return Err(Fault::new(
+                Code::Duplicate,
+                0,
+                format!("baseline {} already exists", identity.id),
+            ));
         }
-        cap(self.references.len() + 1, self.limits.baselines, 0, "baseline count")?;
+        cap(
+            self.references.len() + 1,
+            self.limits.baselines,
+            0,
+            "baseline count",
+        )?;
         let resident_cells = self.reference_cells.saturating_add(reference.mask.len());
-        cap(resident_cells, self.limits.cells.saturating_mul(16), 0, "resident reference cells")?;
-        let bytes = encode_reference(&reference, self.limits)?;
-        let frame = self.sink.append(FrameKind::Baseline, &bytes)?;
+        cap(
+            resident_cells,
+            self.limits.cells.saturating_mul(16),
+            0,
+            "resident reference cells",
+        )?;
+        let frame = if identity.parent == 0 {
+            let bytes = encode_reference(&reference, self.limits)?;
+            self.sink.append(FrameKind::Baseline, &bytes)?
+        } else {
+            let parent = self.references.get(&identity.parent).ok_or_else(|| {
+                Fault::new(
+                    Code::Reference,
+                    0,
+                    format!(
+                        "baseline {} names parent {} which was not declared",
+                        identity.id, identity.parent
+                    ),
+                )
+            })?;
+            check_geometry(parent, identity.geometry)?;
+            let bytes = encode_chain(&reference, &parent.mask, self.limits)?;
+            self.sink.append(FrameKind::ChainedBaseline, &bytes)?
+        };
         self.directory.push_entries(
             std::iter::once(Entry::baseline(identity.id, identity.geometry.group, frame)),
             self.limits,
-            frame.offset
+            frame.offset,
         )?;
         self.references.insert(identity.id, reference);
         self.reference_cells = resident_cells;
@@ -129,16 +163,14 @@ impl<'a, W: Write> ParcelWriter<'a, W> {
 
 fn check_geometry(reference: &Reference, expected: Geometry) -> Result<()> {
     if reference.identity.geometry != expected {
-        return Err(
-            Fault::new(
-                Code::Reference,
-                0,
-                format!(
-                    "baseline {} has a different group, width or tick count",
-                    reference.identity.id
-                )
-            )
-        );
+        return Err(Fault::new(
+            Code::Reference,
+            0,
+            format!(
+                "baseline {} has a different group, width or tick count",
+                reference.identity.id
+            ),
+        ));
     }
     Ok(())
 }
@@ -156,16 +188,13 @@ impl std::io::Read for BodyAtOffset {
 
 impl std::io::Seek for BodyAtOffset {
     fn seek(&mut self, position: std::io::SeekFrom) -> std::io::Result<u64> {
-        use std::io::{ Error, ErrorKind, SeekFrom };
+        use std::io::{Error, ErrorKind, SeekFrom};
         let local = match position {
-            SeekFrom::Start(absolute) =>
-                SeekFrom::Start(
-                    absolute
-                        .checked_sub(self.origin)
-                        .ok_or_else(||
-                            Error::new(ErrorKind::InvalidInput, "position before frame body")
-                        )?
-                ),
+            SeekFrom::Start(absolute) => {
+                SeekFrom::Start(absolute.checked_sub(self.origin).ok_or_else(|| {
+                    Error::new(ErrorKind::InvalidInput, "position before frame body")
+                })?)
+            }
             other => other,
         };
         let address = std::io::Seek::seek(&mut self.bytes, local)?;

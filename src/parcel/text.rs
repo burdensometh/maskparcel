@@ -1,9 +1,9 @@
-use super::{ BatchHeader, Catalog, CatalogBuilder, Grid, GroupInput };
-use crate::baseline::{ Geometry, Identity, Reference };
-use crate::bits::{ cap, Code, Fault, Limits, Result };
-use crate::mask::{ Mask, Preference };
+use super::{BatchHeader, Catalog, CatalogBuilder, Grid, GroupInput};
+use crate::baseline::{Geometry, Identity, Reference};
+use crate::bits::{cap, Code, Fault, Limits, Result};
+use crate::mask::{Mask, Preference};
 use std::collections::BTreeSet;
-use std::io::{ BufRead, Write };
+use std::io::{BufRead, Write};
 use std::mem;
 use std::str::FromStr;
 
@@ -24,7 +24,7 @@ fn next_line<R: BufRead>(
     input: &mut R,
     target: &mut Vec<u8>,
     ceiling: usize,
-    offset: u64
+    offset: u64,
 ) -> Result<bool> {
     target.clear();
     loop {
@@ -45,17 +45,22 @@ fn next_line<R: BufRead>(
 }
 
 fn input_error(line: usize, offset: u64, message: impl AsRef<str>) -> Fault {
-    Fault::new(Code::Input, offset, format!("line {line}: {}", message.as_ref()))
+    Fault::new(
+        Code::Input,
+        offset,
+        format!("line {line}: {}", message.as_ref()),
+    )
 }
 
 fn parse<T: FromStr>(raw: &str, description: &str, line: usize, offset: u64) -> Result<T> {
-    raw.parse().map_err(|_| input_error(line, offset, format!("invalid {description}: {raw}")))
+    raw.parse()
+        .map_err(|_| input_error(line, offset, format!("invalid {description}: {raw}")))
 }
 
 pub fn consume<R: BufRead>(
     mut input: R,
     limits: &Limits,
-    mut emit: impl FnMut(TextEvent) -> Result<()>
+    mut emit: impl FnMut(TextEvent) -> Result<()>,
 ) -> Result<()> {
     let mut scratch = Vec::new();
     let mut byte_offset = 0_u64;
@@ -69,13 +74,19 @@ pub fn consume<R: BufRead>(
         let origin = byte_offset;
         byte_offset = byte_offset.saturating_add(scratch.len() as u64);
         if byte_offset > limits.archive_bytes.saturating_mul(8) {
-            return Err(Fault::new(Code::Limit, origin, "text input bytes exceed import limit"));
+            return Err(Fault::new(
+                Code::Limit,
+                origin,
+                "text input bytes exceed import limit",
+            ));
         }
-        let raw = std::str
-            ::from_utf8(&scratch)
-            .map_err(|error| {
-                input_error(line, origin + (error.valid_up_to() as u64), "input must be UTF-8")
-            })?;
+        let raw = std::str::from_utf8(&scratch).map_err(|error| {
+            input_error(
+                line,
+                origin + (error.valid_up_to() as u64),
+                "input must be UTF-8",
+            )
+        })?;
         let mut fields = raw.trim().split_ascii_whitespace();
         let directive = match fields.next() {
             Some(field) if !field.starts_with('#') => field,
@@ -83,8 +94,8 @@ pub fn consume<R: BufRead>(
                 continue;
             }
         };
-        let args: Vec<_> = fields.by_ref().take(6).collect();
-        if args.len() == 6 {
+        let args: Vec<_> = fields.by_ref().take(7).collect();
+        if args.len() == 7 {
             return Err(input_error(line, origin, "too many fields"));
         }
         if matches!(directive, "base" | "batch") && catalog.is_none() {
@@ -92,11 +103,16 @@ pub fn consume<R: BufRead>(
             emit(TextEvent::Catalog(model.clone()))?;
             catalog = Some(model);
         }
-        let offset_of = |field: &str|
-            origin + (((field.as_ptr() as usize) - (raw.as_ptr() as usize)) as u64);
+        let offset_of =
+            |field: &str| origin + (((field.as_ptr() as usize) - (raw.as_ptr() as usize)) as u64);
         match (directive, args.as_slice()) {
             ("sensor", [number, name]) if catalog.is_none() => {
-                setup.sensor(parse(number, "sensor number", line, origin)?, name, limits, origin)?;
+                setup.sensor(
+                    parse(number, "sensor number", line, origin)?,
+                    name,
+                    limits,
+                    origin,
+                )?;
             }
             ("group", [number, members]) if catalog.is_none() => {
                 let id = parse(number, "group number", line, origin)?;
@@ -113,19 +129,68 @@ pub fn consume<R: BufRead>(
                 let group = parse(group, "group number", line, origin)?;
                 let ticks = parse(count, "baseline tick count", line, origin)?;
                 let width = model.group_width(group, origin)?;
-                let geometry = Geometry { group, width, ticks };
+                let geometry = Geometry {
+                    group,
+                    width,
+                    ticks,
+                };
                 let cells = geometry.cells(limits, origin)?;
                 if words.len() != cells {
-                    return Err(
-                        input_error(
-                            line,
-                            origin,
-                            "baseline mask length does not match its group and ticks"
-                        )
-                    );
+                    return Err(input_error(
+                        line,
+                        origin,
+                        "baseline mask length does not match its group and ticks",
+                    ));
                 }
                 let mask = Mask::parse(words, cells, offset_of(words))?;
-                let reference = Reference::new(Identity { id, geometry }, mask, limits)?;
+                let reference = Reference::new(
+                    Identity {
+                        id,
+                        parent: 0,
+                        geometry,
+                    },
+                    mask,
+                    limits,
+                )?;
+                emit(TextEvent::Reference(reference))?;
+            }
+            ("base", [id, group, count, parent, words]) if pending.is_none() => {
+                let model = catalog.as_ref().expect("catalog emitted above");
+                let id = parse(id, "baseline number", line, origin)?;
+                let group = parse(group, "group number", line, origin)?;
+                let ticks = parse(count, "baseline tick count", line, origin)?;
+                let parent = parse(parent, "parent baseline number", line, origin)?;
+                if parent == 0 {
+                    return Err(input_error(
+                        line,
+                        origin,
+                        "parent baseline number must be positive",
+                    ));
+                }
+                let width = model.group_width(group, origin)?;
+                let geometry = Geometry {
+                    group,
+                    width,
+                    ticks,
+                };
+                let cells = geometry.cells(limits, origin)?;
+                if words.len() != cells {
+                    return Err(input_error(
+                        line,
+                        origin,
+                        "baseline mask length does not match its group and ticks",
+                    ));
+                }
+                let mask = Mask::parse(words, cells, offset_of(words))?;
+                let reference = Reference::new(
+                    Identity {
+                        id,
+                        parent,
+                        geometry,
+                    },
+                    mask,
+                    limits,
+                )?;
                 emit(TextEvent::Reference(reference))?;
             }
             ("batch", [number, start, step, ticks]) if pending.is_none() => {
@@ -147,7 +212,12 @@ pub fn consume<R: BufRead>(
                     .ok_or_else(|| input_error(line, origin, "data outside batch"))?;
                 let model = catalog.as_ref().expect("catalog precedes batch");
                 let id = parse(number, "group number", line, origin)?;
-                cap(batch.groups.len() + 1, limits.groups, origin, "batch groups")?;
+                cap(
+                    batch.groups.len() + 1,
+                    limits.groups,
+                    origin,
+                    "batch groups",
+                )?;
                 if !batch.group_ids.insert(id) {
                     return Err(input_error(line, origin, "batch repeats a group"));
                 }
@@ -158,18 +228,17 @@ pub fn consume<R: BufRead>(
                 };
                 let cells = geometry.cells(limits, origin)?;
                 if words.len() != cells {
-                    return Err(
-                        input_error(
-                            line,
-                            origin,
-                            "data mask length does not match its group and ticks"
-                        )
-                    );
+                    return Err(input_error(
+                        line,
+                        origin,
+                        "data mask length does not match its group and ticks",
+                    ));
                 }
                 let preference = Preference::parse(encoding, offset_of(encoding))?;
                 let mask = Mask::parse(words, cells, offset_of(words))?;
                 let values = parse_values(raw_values, mask.present(), line, offset_of(raw_values))?;
-                batch.worst_case_bytes = batch.worst_case_bytes
+                batch.worst_case_bytes = batch
+                    .worst_case_bytes
                     .saturating_add(24)
                     .saturating_add(cells.saturating_mul(2))
                     .saturating_add(values.len().saturating_mul(4));
@@ -177,7 +246,7 @@ pub fn consume<R: BufRead>(
                     batch.worst_case_bytes,
                     limits.frame_bytes.saturating_mul(8),
                     origin,
-                    "uncompressed batch staging bytes"
+                    "uncompressed batch staging bytes",
                 )?;
                 batch.groups.push(GroupInput {
                     group: id,
@@ -193,9 +262,11 @@ pub fn consume<R: BufRead>(
                 emit(TextEvent::Batch(batch.header, batch.groups))?;
             }
             _ => {
-                return Err(
-                    input_error(line, origin, format!("unexpected {directive} in this position"))
-                );
+                return Err(input_error(
+                    line,
+                    origin,
+                    format!("unexpected {directive} in this position"),
+                ));
             }
         }
     }
@@ -213,13 +284,21 @@ fn parse_values(words: &str, expected: usize, line: usize, offset: u64) -> Resul
     if words != "-" {
         for field in words.split(',') {
             if result.len() == expected {
-                return Err(input_error(line, offset, "too many values for present cells"));
+                return Err(input_error(
+                    line,
+                    offset,
+                    "too many values for present cells",
+                ));
             }
             result.push(parse(field, "measurement", line, offset)?);
         }
     }
     if result.len() != expected {
-        return Err(input_error(line, offset, "too few values for present cells"));
+        return Err(input_error(
+            line,
+            offset,
+            "too few values for present cells",
+        ));
     }
     Ok(result)
 }
@@ -246,16 +325,30 @@ pub fn write_text<W: Write>(out: &mut W, event: &TextEvent) -> Result<()> {
         }
         TextEvent::Reference(reference) => {
             let key = reference.identity;
-            push(
-                out,
-                format_args!(
-                    "base {} {} {} {}\n",
-                    key.id,
-                    key.geometry.group,
-                    key.geometry.ticks,
-                    reference.mask.text()
-                )
-            )?;
+            if key.parent == 0 {
+                push(
+                    out,
+                    format_args!(
+                        "base {} {} {} {}\n",
+                        key.id,
+                        key.geometry.group,
+                        key.geometry.ticks,
+                        reference.mask.text()
+                    ),
+                )?;
+            } else {
+                push(
+                    out,
+                    format_args!(
+                        "base {} {} {} {} {}\n",
+                        key.id,
+                        key.geometry.group,
+                        key.geometry.ticks,
+                        key.parent,
+                        reference.mask.text()
+                    ),
+                )?;
+            }
         }
         TextEvent::Batch(header, groups) => {
             push(
@@ -266,7 +359,7 @@ pub fn write_text<W: Write>(out: &mut W, event: &TextEvent) -> Result<()> {
                     header.grid.start(),
                     header.grid.step(),
                     header.grid.ticks()
-                )
+                ),
             )?;
             for group in groups {
                 push(out, format_args!("data {} ", group.group))?;

@@ -1,18 +1,12 @@
-use super::display::{ difference, finding, line, maybe, row, tally };
-use maskparcel::bits::{ Code, Fault, Limits, Result };
-use maskparcel::index::{ import, Archive, Finding, Location, QueryOptions };
+use super::display::{difference, finding, line, maybe, row, tally};
+use maskparcel::bits::{Code, Fault, Limits, Result};
+use maskparcel::index::{import, Archive, Finding, Location, QueryOptions};
 use maskparcel::verify::{
-    atomic_output,
-    audit,
-    compare as reconcile,
-    reindex as replace_directory,
-    slice_archive,
-    unpack as emit_source,
-    BatchSummary,
-    GroupSummary,
+    atomic_output, audit, compare as reconcile, reindex as replace_directory, slice_archive,
+    unpack as emit_source, BatchSummary, GroupSummary,
 };
 use std::fs::File;
-use std::io::{ self, BufReader, BufWriter, Write };
+use std::io::{self, BufReader, BufWriter, Write};
 use std::path::Path;
 
 fn open_file(path: &str) -> Result<File> {
@@ -49,14 +43,18 @@ pub fn unpack(input: &str, output: &str, keep: bool, limits: &Limits) -> Result<
         let mut stdout = BufWriter::new(io::stdout().lock());
         emit_source(&mut archive, &mut stdout, keep)?;
     } else {
-        atomic_output(Path::new(output), |out| emit_source(&mut archive, out, keep))?;
+        atomic_output(Path::new(output), |out| {
+            emit_source(&mut archive, out, keep)
+        })?;
     }
     Ok(0)
 }
 
 pub fn reindex(input: &str, output: &str, limits: &Limits) -> Result<u8> {
     let mut archive = open_archive(input, limits)?;
-    let report = atomic_output(Path::new(output), |out| replace_directory(&mut archive, out))?;
+    let report = atomic_output(Path::new(output), |out| {
+        replace_directory(&mut archive, out)
+    })?;
     line(
         &mut io::stdout().lock(),
         format_args!(
@@ -65,7 +63,7 @@ pub fn reindex(input: &str, output: &str, limits: &Limits) -> Result<u8> {
             report.retained_frames,
             report.directory_entries,
             report.archive_bytes
-        )
+        ),
     )?;
     Ok(0)
 }
@@ -100,12 +98,18 @@ pub fn check(input: &str, details: usize, limits: &Limits) -> Result<u8> {
         )
     )?;
     let [p, s, d, o] = tally(stats.quality);
-    line(&mut out, format_args!("quality\tpresent={p}\tsensor={s}\tdropped={d}\tsuppressed={o}"))?;
+    line(
+        &mut out,
+        format_args!("quality\tpresent={p}\tsensor={s}\tdropped={d}\tsuppressed={o}"),
+    )?;
     for item in audit.findings.iter().take(details) {
         finding(&mut out, item)?;
     }
     if audit.findings.len() > details {
-        line(&mut out, format_args!("omitted\t{}", audit.findings.len() - details))?;
+        line(
+            &mut out,
+            format_args!("omitted\t{}", audit.findings.len() - details),
+        )?;
     }
     Ok(if audit.is_healthy() { 0 } else { 2 })
 }
@@ -120,11 +124,17 @@ pub fn manifest(input: &str, entries: bool, limits: &Limits) -> Result<u8> {
             "archive\tbytes={}\ttrusted-bytes={extent}\tdata-frames={frames}\tdirectory={}",
             archive.archived_bytes(),
             archive.directory_state().label()
-        )
+        ),
     )?;
     for sensor in archive.catalog().sensors() {
-        let (group, slot) = archive.catalog().lookup(sensor.id).expect("sensor has slot");
-        line(&mut out, format_args!("sensor\t{}\t{}\t{group}\t{slot}", sensor.id, sensor.name))?;
+        let (group, slot) = archive
+            .catalog()
+            .lookup(sensor.id)
+            .expect("sensor has slot");
+        line(
+            &mut out,
+            format_args!("sensor\t{}\t{}\t{group}\t{slot}", sensor.id, sensor.name),
+        )?;
     }
     for batch in archive.batches().map(BatchSummary::from) {
         line(
@@ -138,7 +148,7 @@ pub fn manifest(input: &str, entries: bool, limits: &Limits) -> Result<u8> {
                 batch.ticks,
                 batch.offset,
                 batch.group_count
-            )
+            ),
         )?;
     }
     if entries {
@@ -154,7 +164,7 @@ pub fn manifest(input: &str, entries: bool, limits: &Limits) -> Result<u8> {
                     entry.from,
                     entry.until,
                     entry.reference
-                )
+                ),
             )?;
         }
     }
@@ -197,7 +207,7 @@ pub fn footprint(input: &str, limits: &Limits) -> Result<u8> {
                 usage.encoded_mask_bytes,
                 usage.value_bytes,
                 usage.packed_equivalent_bytes
-            )
+            ),
         )?;
     }
     for group in &sizes.groups {
@@ -211,12 +221,18 @@ pub fn footprint(input: &str, limits: &Limits) -> Result<u8> {
                 group.referenced.encoded_mask_bytes,
                 group.independent.value_bytes,
                 group.referenced.value_bytes
-            )
+            ),
         )?;
     }
     out.flush().map_err(|error| Fault::io(0, error))?;
     reports(archive.findings())?;
-    Ok(if sizes.has_unexplained_bytes() || !archive.findings().is_empty() { 2 } else { 0 })
+    Ok(
+        if sizes.has_unexplained_bytes() || !archive.findings().is_empty() {
+            2
+        } else {
+            0
+        },
+    )
 }
 
 pub fn group(input: &str, number: u32, group: u16, limits: &Limits) -> Result<u8> {
@@ -235,7 +251,7 @@ pub fn group(input: &str, number: u32, group: u16, limits: &Limits) -> Result<u8
             summary.span,
             summary.encoded_bytes,
             summary.values
-        )
+        ),
     )?;
     Ok(0)
 }
@@ -255,9 +271,11 @@ pub fn dependencies(input: &str, requested: Option<u32>, limits: &Limits) -> Res
         .collect();
     if let Some(id) = requested {
         if !ids.contains(&id) {
-            return Err(
-                Fault::new(Code::Input, 0, format!("baseline {id} does not occur in this archive"))
-            );
+            return Err(Fault::new(
+                Code::Input,
+                0,
+                format!("baseline {id} does not occur in this archive"),
+            ));
         }
         ids.retain(|number| *number == id);
     }
@@ -265,14 +283,16 @@ pub fn dependencies(input: &str, requested: Option<u32>, limits: &Limits) -> Res
     for id in ids {
         let usage = checked.baseline_uses.get(&id);
         let record = records.get(&id);
+        let parent = archive.baseline_book().parent_of(id);
         line(
             &mut out,
             format_args!(
-                "reference\t{id}\t{}\t{}\t{}",
+                "reference\t{id}\t{}\t{}\t{}\tparent={}",
                 maybe(record.map(|entry| entry.frame.offset)),
                 maybe(record.map(|entry| entry.identity.geometry.group)),
-                usage.map_or(0, Vec::len)
-            )
+                usage.map_or(0, Vec::len),
+                maybe((parent != 0).then_some(parent))
+            ),
         )?;
         if let Some(usage) = usage {
             for &(batch, group) in usage {
@@ -281,16 +301,15 @@ pub fn dependencies(input: &str, requested: Option<u32>, limits: &Limits) -> Res
         }
     }
     out.flush().map_err(|error| Fault::io(0, error))?;
-    let related: Vec<_> = checked.findings
+    let related: Vec<_> = checked
+        .findings
         .into_iter()
-        .filter(|finding| {
-            match finding.location {
-                Location::Baseline(id) | Location::Group(_, _, Some(id)) => {
-                    requested.is_none() || requested == Some(id)
-                }
-                Location::Archive | Location::Frame(_) => true,
-                _ => false,
+        .filter(|finding| match finding.location {
+            Location::Baseline(id) | Location::Group(_, _, Some(id)) => {
+                requested.is_none() || requested == Some(id)
             }
+            Location::Archive | Location::Frame(_) => true,
+            _ => false,
         })
         .collect();
     reports(&related)?;
@@ -300,14 +319,26 @@ pub fn dependencies(input: &str, requested: Option<u32>, limits: &Limits) -> Res
 pub fn query(input: &str, options: QueryOptions, limits: &Limits) -> Result<u8> {
     let mut archive = open_archive(input, limits)?;
     let mut output = BufWriter::new(io::stdout().lock());
-    line(&mut output, format_args!("time\tbatch\tgroup\tsensor\tquality\tvalue"))?;
+    line(
+        &mut output,
+        format_args!("time\tbatch\tgroup\tsensor\tquality\tvalue"),
+    )?;
     let report = archive.query(&options, |item| row(&mut output, item))?;
     output.flush().map_err(|error| Fault::io(0, error))?;
     reports(&report.findings)?;
     if report.limit_hit {
-        line(&mut io::stderr().lock(), format_args!("limit\trows\t{}", report.emitted_rows))?;
+        line(
+            &mut io::stderr().lock(),
+            format_args!("limit\trows\t{}", report.emitted_rows),
+        )?;
     }
-    Ok(if report.limit_hit { 3 } else if report.is_complete() { 0 } else { 2 })
+    Ok(if report.limit_hit {
+        3
+    } else if report.is_complete() {
+        0
+    } else {
+        2
+    })
 }
 
 pub fn plan(input: &str, options: QueryOptions, limits: &Limits) -> Result<u8> {
@@ -322,18 +353,15 @@ pub fn plan(input: &str, options: QueryOptions, limits: &Limits) -> Result<u8> {
             plan.groups.len(),
             plan.cells_upper_bound,
             archive.directory_state().label()
-        )
+        ),
     )?;
     let work = plan.planning;
     line(
         &mut out,
         format_args!(
             "work\tnodes={}\tintervals={}\tgrids={}\tgroups={}",
-            work.tree_nodes,
-            work.candidate_batches,
-            work.matching_grids,
-            work.groups_considered
-        )
+            work.tree_nodes, work.candidate_batches, work.matching_grids, work.groups_considered
+        ),
     )?;
     for entry in plan.groups {
         line(
@@ -347,7 +375,7 @@ pub fn plan(input: &str, options: QueryOptions, limits: &Limits) -> Result<u8> {
                 entry.ticks.end,
                 entry.projected_slots,
                 maybe(entry.reference)
-            )
+            ),
         )?;
     }
     out.flush().map_err(|error| Fault::io(0, error))?;
@@ -380,7 +408,7 @@ pub fn coverage(input: &str, options: QueryOptions, limits: &Limits) -> Result<u
                 maybe(item.minimum),
                 maybe(item.maximum),
                 item.sum
-            )
+            ),
         )?;
     }
     out.flush().map_err(|error| Fault::io(0, error))?;
@@ -390,18 +418,15 @@ pub fn coverage(input: &str, options: QueryOptions, limits: &Limits) -> Result<u
 
 pub fn slice(input: &str, output: &str, options: QueryOptions, limits: &Limits) -> Result<u8> {
     let mut archive = open_archive(input, limits)?;
-    let report = atomic_output(Path::new(output), |out|
+    let report = atomic_output(Path::new(output), |out| {
         slice_archive(&mut archive, out, &options)
-    )?;
+    })?;
     line(
         &mut io::stdout().lock(),
         format_args!(
             "slice\tbatches={}\tgroups={}\tcells={}\tvalues={}",
-            report.batches,
-            report.groups,
-            report.cells,
-            report.present_values
-        )
+            report.batches, report.groups, report.cells, report.present_values
+        ),
     )?;
     Ok(0)
 }
@@ -410,7 +435,9 @@ pub fn compare(left: &str, right: &str, details: usize, limits: &Limits) -> Resu
     let mut left = open_archive(left, limits)?;
     let mut right = open_archive(right, limits)?;
     let mut out = BufWriter::new(io::stdout().lock());
-    let report = reconcile(&mut left, &mut right, details, |item| difference(&mut out, &item))?;
+    let report = reconcile(&mut left, &mut right, details, |item| {
+        difference(&mut out, &item)
+    })?;
     line(
         &mut out,
         format_args!(
@@ -420,8 +447,12 @@ pub fn compare(left: &str, right: &str, details: usize, limits: &Limits) -> Resu
             report.compared_cells,
             report.observed_differences,
             report.omitted_differences
-        )
+        ),
     )?;
     out.flush().map_err(|error| Fault::io(0, error))?;
-    Ok(if report.observed_differences == 0 { 0 } else { 2 })
+    Ok(if report.observed_differences == 0 {
+        0
+    } else {
+        2
+    })
 }

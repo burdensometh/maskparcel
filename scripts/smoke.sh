@@ -11,6 +11,7 @@ grep -q 'healthy=4' "$work/check.tsv"
 "$bin" plan "$work/round.mpa" -4 -3 --sensors 7 | grep -q 'cells=0'
 "$bin" query "$work/round.mpa" -5 -4 --sensors 7,19 --present >"$work/rows.tsv"
 test "$(wc -l <"$work/rows.tsv")" -eq 3
+"$bin" dependencies "$work/round.mpa" --baseline 50 | grep -q 'reference	50	.*parent=-'
 "$bin" dependencies "$work/round.mpa" --baseline 50 | grep -q "$(printf 'uses\t50\t17\t4')"
 "$bin" unpack "$work/round.mpa" "$work/flattened.txt" --flatten
 "$bin" pack "$work/flattened.txt" "$work/flattened.mpa"

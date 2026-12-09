@@ -2,20 +2,12 @@ mod cursor;
 mod frame;
 mod integrity;
 
-pub use cursor::{ BitReader, BitWriter, Reader, Writer };
-pub use integrity::{ checksum, Checksum };
+pub use cursor::{BitReader, BitWriter, Reader, Writer};
 pub use frame::{
-    preamble,
-    read_span,
-    read_start,
-    write_frame,
-    ArchiveVersion,
-    Frame,
-    FrameIter,
-    FrameKind,
-    FRAME_HEADER,
-    PREAMBLE_SIZE,
+    preamble, read_span, read_start, write_frame, ArchiveVersion, Frame, FrameIter, FrameKind,
+    FRAME_HEADER, PREAMBLE_SIZE,
 };
+pub use integrity::{checksum, Checksum};
 
 use std::error::Error;
 use std::fmt;
@@ -86,14 +78,20 @@ impl Fault {
                 Code::Io
             },
             offset,
-            error.to_string()
+            error.to_string(),
         )
     }
 }
 
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} at byte {}: {}", self.code.token(), self.offset, self.detail)
+        write!(
+            f,
+            "{} at byte {}: {}",
+            self.code.token(),
+            self.offset,
+            self.detail
+        )
     }
 }
 
@@ -113,6 +111,7 @@ pub struct Limits {
     pub directory_entries: usize,
     pub rows: usize,
     pub work_cells: u64,
+    pub lineage_depth: usize,
 }
 
 impl Default for Limits {
@@ -130,13 +129,18 @@ impl Default for Limits {
             directory_entries: 131_072,
             rows: 1_000_000,
             work_cells: 64 * 1024 * 1024,
+            lineage_depth: 64,
         }
     }
 }
 
 pub fn cap(count: usize, maximum: usize, offset: u64, name: &str) -> Result<()> {
     if count > maximum {
-        return Err(Fault::new(Code::Limit, offset, format!("{name}: {count} exceeds {maximum}")));
+        return Err(Fault::new(
+            Code::Limit,
+            offset,
+            format!("{name}: {count} exceeds {maximum}"),
+        ));
     }
     Ok(())
 }
