@@ -1,6 +1,6 @@
 use super::{ Directory, Entry };
 use super::intervals::Intervals;
-use crate::baseline::{ BaselineBook, Registered };
+use crate::baseline::{ BaselineBook, BaselineCache, Registered };
 use crate::bits::{ cap, read_start, Code, Fault, Frame, FrameIter, FrameKind, Limits, Result };
 use crate::parcel::{ decode_group, read_batch, Batch, Catalog, DecodedGroup, GroupSpan };
 use std::collections::{ BTreeMap, BTreeSet };
@@ -56,6 +56,7 @@ pub struct Archive<R> {
     findings: Vec<Finding>,
     scan_halted: bool,
     baselines: BaselineBook,
+    baseline_cache: BaselineCache,
     registered: Vec<Registered>,
     batches: BTreeMap<u32, Batch>,
     ordered: Vec<u32>,
@@ -87,6 +88,7 @@ impl<R: Read + Seek> Archive<R> {
             findings: Vec::new(),
             scan_halted: false,
             baselines: BaselineBook::default(),
+            baseline_cache: BaselineCache::default(),
             registered: Vec::new(),
             batches: BTreeMap::new(),
             ordered: Vec::new(),
@@ -288,12 +290,24 @@ impl<R: Read + Seek> Archive<R> {
         &mut self.input
     }
 
+    pub fn input_ref(&self) -> &R {
+        &self.input
+    }
+
     pub(crate) fn decode_detached(
         &mut self,
         batch: &Batch,
         span: &GroupSpan
     ) -> Result<DecodedGroup> {
-        decode_group(&mut self.input, &self.catalog, &self.baselines, batch, span, &self.limits)
+        decode_group(
+            &mut self.input,
+            &self.catalog,
+            &self.baselines,
+            &mut self.baseline_cache,
+            batch,
+            span,
+            &self.limits
+        )
     }
 
     pub fn decode(&mut self, id: u32, group: u16) -> Result<DecodedGroup> {
@@ -311,7 +325,26 @@ impl<R: Read + Seek> Archive<R> {
                     format!("batch {id} has no group {group}")
                 )
             })?;
-        decode_group(&mut self.input, &self.catalog, &self.baselines, batch, span, &self.limits)
+        decode_group(
+            &mut self.input,
+            &self.catalog,
+            &self.baselines,
+            &mut self.baseline_cache,
+            batch,
+            span,
+            &self.limits
+        )
+    }
+
+    /// Number of distinct baselines read and verified from disk in this opened
+    /// archive. Reuses of an already verified baseline do not grow the count.
+    pub fn verified_baselines(&self) -> usize {
+        self.baseline_cache.verified_loads()
+    }
+
+    /// Whether baseline `id` has already been verified and is held for reuse.
+    pub fn baseline_is_cached(&self, id: u32) -> bool {
+        self.baseline_cache.is_cached(id)
     }
 
     pub fn baseline_usage(&self) -> BTreeMap<u32, Vec<(u32, u16)>> {

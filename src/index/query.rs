@@ -98,6 +98,8 @@ pub struct QueryReport {
     pub candidate_batches: usize,
     pub examined_groups: usize,
     pub work_cells: u64,
+    pub baseline_cells: u64,
+    pub baselines_verified: usize,
     pub decoded_groups: usize,
     pub selected: Tally,
     pub emitted_rows: usize,
@@ -181,6 +183,7 @@ impl<R: Read + Seek> Archive<R> {
         };
         let mut current: Option<Batch> = None;
         let mut budget = DecodeWork::new(self.limits().work_cells);
+        let mut charged_baselines = BTreeSet::new();
         for entry in plan.groups {
             if current.as_ref().map(|batch| batch.header.id) != Some(entry.batch) {
                 current = self.batch(entry.batch).cloned();
@@ -188,8 +191,51 @@ impl<R: Read + Seek> Archive<R> {
             let batch = current.as_ref().expect("plan references existing batch");
             let span = batch.group(entry.group).expect("plan references an existing group");
             let width = self.catalog().group_width(entry.group, batch.frame.body())?;
+            let group_origin = batch.frame.body() + (span.relative as u64);
+            // A referenced baseline is decoded once per opened archive: its
+            // cells enter this query's budget on first verification, and every
+            // later consumer reuses it for free. Each group still pays for its
+            // own decode, including delta groups sharing a baseline.
+            if let Some(baseline_id) = span.baseline {
+                if charged_baselines.insert(baseline_id) &&
+                    !self.baseline_is_cached(baseline_id)
+                {
+                    let registered = self
+                        .registered()
+                        .iter()
+                        .find(|record| record.identity.id == baseline_id)
+                        .expect("group table reference is registered");
+                    let cells = registered
+                        .identity
+                        .geometry
+                        .cells(self.limits(), registered.frame.body());
+                    let cells = match cells {
+                        Ok(cells) => cells as u64,
+                        Err(fault) => {
+                            report.findings.push(
+                                Finding::new(
+                                    Location::Group(entry.batch, entry.group, Some(baseline_id)),
+                                    fault
+                                )
+                            );
+                            break;
+                        }
+                    };
+                    if let Err(fault) = budget.charge(cells, registered.frame.body()) {
+                        report.findings.push(
+                            Finding::new(
+                                Location::Group(entry.batch, entry.group, Some(baseline_id)),
+                                fault
+                            )
+                        );
+                        break;
+                    }
+                    report.baseline_cells = report.baseline_cells.saturating_add(cells);
+                    report.baselines_verified += 1;
+                }
+            }
             let cost = u64::from(width) * u64::from(batch.header.grid.ticks());
-            if let Err(fault) = budget.charge(cost, batch.frame.body() + (span.relative as u64)) {
+            if let Err(fault) = budget.charge(cost, group_origin) {
                 report.findings.push(
                     Finding::new(Location::Group(entry.batch, entry.group, entry.reference), fault)
                 );

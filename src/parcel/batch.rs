@@ -1,5 +1,5 @@
 use super::{ Catalog, Grid };
-use crate::baseline::{ BaselineBook, Geometry };
+use crate::baseline::{ BaselineBook, BaselineCache, Geometry };
 use crate::bits::{
     cap,
     checksum,
@@ -198,6 +198,7 @@ pub fn decode_group<R: Read + Seek>(
     input: &mut R,
     catalog: &Catalog,
     book: &BaselineBook,
+    cache: &mut BaselineCache,
     batch: &Batch,
     span: &GroupSpan,
     limits: &Limits
@@ -222,7 +223,9 @@ pub fn decode_group<R: Read + Seek>(
         return Err(Fault::new(Code::Checksum, origin, "group payload checksum mismatch"));
     }
     let reference = span.baseline
-        .map(|id| { book.read(input, id, geometry, batch.frame, limits) })
+        .map(|id| {
+            cache.reference(input, book, id, geometry, batch.frame, limits)
+        })
         .transpose()?;
     let mask = decode(
         span.codec,
