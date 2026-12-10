@@ -15,6 +15,11 @@ test "$(wc -l <"$work/rows.tsv")" -eq 3
 "$bin" unpack "$work/round.mpa" "$work/flattened.txt" --flatten
 "$bin" pack "$work/flattened.txt" "$work/flattened.mpa"
 "$bin" compare "$work/round.mpa" "$work/flattened.mpa" | grep -q 'differences=0'
+"$bin" upgrade "$work/round.mpa" "$work/upgraded.mpa" | grep -q 'version=2'
+"$bin" check "$work/upgraded.mpa" | grep -q 'directory=verified'
+"$bin" query "$work/upgraded.mpa" -5 -4 --sensors 7,19 >"$work/upg.tsv"
+"$bin" query "$work/round.mpa" -5 -4 --sensors 7,19 >"$work/orig.tsv"
+cmp "$work/upg.tsv" "$work/orig.tsv"
 "$bin" slice "$work/round.mpa" "$work/window.mpa" -2 1 --sensors 3
 "$bin" check "$work/window.mpa" | grep -q 'healthy=2'
 printf 'sensor 1 t\ngroup 1 1\nbatch 1 0 1 1\n' >"$work/incomplete.txt"

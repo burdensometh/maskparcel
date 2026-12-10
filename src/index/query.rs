@@ -125,6 +125,9 @@ impl<R: Read + Seek> Archive<R> {
         let mut groups_considered = 0;
         let mut work = self.intervals.visit(options.window, |id| {
             let batch = self.batch(id).expect("interval tree batch");
+            // The verified batch body defines the real sampling grid. A
+            // directory entry that contradicts it is reported by check but
+            // never changes which instants query delivers.
             let ticks = batch.header.grid.select(options.window);
             if ticks.is_empty() {
                 return;
@@ -174,7 +177,7 @@ impl<R: Read + Seek> Archive<R> {
             findings: self
                 .findings()
                 .iter()
-                .filter(|finding| finding.location != Location::Directory)
+                .filter(|finding| !finding.location.is_directory_level())
                 .cloned()
                 .collect(),
             ..QueryReport::default()

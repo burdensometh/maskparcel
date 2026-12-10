@@ -1,5 +1,5 @@
 use crate::bits::{ cap, Code, Fault, Result };
-use crate::index::{ Archive, Location, ParcelWriter, Projection, QueryOptions };
+use crate::index::{ Archive, ParcelWriter, Projection, QueryOptions };
 use crate::mask::{ Mask, Preference };
 use crate::parcel::{
     BatchHeader,
@@ -56,7 +56,7 @@ pub fn slice_archive<R: Read + Seek, W: Write>(
         let Some(finding) = archive
             .findings()
             .iter()
-            .find(|finding| finding.location != Location::Directory)
+            .find(|finding| !finding.location.is_directory_level())
     {
         return Err(finding.fault.clone());
     }

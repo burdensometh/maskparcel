@@ -245,7 +245,7 @@ fn blocking_count<R: Read + Seek>(archive: &Archive<R>) -> usize {
     archive
         .findings()
         .iter()
-        .filter(|finding| finding.location != crate::index::Location::Directory)
+        .filter(|finding| !finding.location.is_directory_level())
         .count()
 }
 

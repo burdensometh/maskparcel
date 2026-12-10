@@ -41,6 +41,9 @@ pub fn finding(out: &mut impl Write, finding: &Finding) -> Result<()> {
     let location = match finding.location {
         Location::Archive => "archive".to_owned(),
         Location::Directory => "directory".to_owned(),
+        Location::Entry(batch, group, index, offset) => {
+            format!("entry:{batch}:{group}:{index}:{offset}")
+        }
         Location::Frame(sequence) => format!("frame:{sequence}"),
         Location::Baseline(id) => format!("baseline:{id}"),
         Location::Batch(id) => format!("batch:{id}"),

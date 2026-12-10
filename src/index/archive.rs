@@ -1,4 +1,4 @@
-use super::{ Directory, Entry };
+use super::{ Directory, DirectoryVersion, Entry, EntryKind, GridConflict };
 use super::intervals::Intervals;
 use crate::baseline::{ BaselineBook, Registered };
 use crate::bits::{ cap, read_start, Code, Fault, Frame, FrameIter, FrameKind, Limits, Result };
@@ -10,10 +10,23 @@ use std::io::{ Read, Seek };
 pub enum Location {
     Archive,
     Directory,
+    /// A directory entry whose sampling grid contradicts the batch body.
+    /// Carries the batch, group, the entry's zero-based index and the byte
+    /// offset at which its directory row begins.
+    Entry(u32, u16, usize, u64),
     Frame(u32),
     Baseline(u32),
     Batch(u32),
     Group(u32, u16, Option<u32>),
+}
+
+impl Location {
+    /// Findings that concern the directory itself rather than the archived
+    /// data. They locate a directory row and never block delivery of verified
+    /// batch bodies.
+    pub fn is_directory_level(self) -> bool {
+        matches!(self, Self::Directory | Self::Entry(..))
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -30,8 +43,16 @@ impl Finding {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DirectoryState {
+    /// The saved directory is a self-consistent V2 directory that agrees with
+    /// the verified batch bodies, including each group's sampling grid.
     Verified,
+    /// The archive carries no directory frame.
     Missing,
+    /// The saved directory is valid and structurally agrees with the frames,
+    /// but one or more of its sampling grids disagree with the batch body.
+    /// The conflicts are reported and the body's grid is authoritative.
+    Conflicts(Vec<GridConflict>),
+    /// The directory frame or its entries are invalid and must be rebuilt.
     Rebuilt(Fault),
 }
 
@@ -40,7 +61,17 @@ impl DirectoryState {
         match self {
             Self::Verified => "verified",
             Self::Missing => "missing",
+            Self::Conflicts(_) => "conflicts",
             Self::Rebuilt(_) => "rebuilt",
+        }
+    }
+
+    /// The sampling-grid conflicts, if the saved directory has any and is
+    /// otherwise structurally sound.
+    pub fn conflicts(&self) -> Option<&[GridConflict]> {
+        match self {
+            Self::Conflicts(conflicts) => Some(conflicts),
+            _ => None,
         }
     }
 }
@@ -52,6 +83,9 @@ pub struct Archive<R> {
     catalog_frame: Frame,
     footer_frame: Option<Frame>,
     directory: Directory,
+    /// Version of the physically stored directory frame, read from its body
+    /// header whenever at least that much of the frame is trustworthy.
+    saved_directory_version: Option<DirectoryVersion>,
     directory_state: DirectoryState,
     findings: Vec<Finding>,
     scan_halted: bool,
@@ -83,6 +117,7 @@ impl<R: Read + Seek> Archive<R> {
             catalog_frame: first,
             footer_frame: None,
             directory: Directory::default(),
+            saved_directory_version: None,
             directory_state: DirectoryState::Missing,
             findings: Vec::new(),
             scan_halted: false,
@@ -219,13 +254,58 @@ impl<R: Read + Seek> Archive<R> {
             );
             return;
         };
-        let result = frame.read_verified(&mut self.input).and_then(|data| {
-            let saved = Directory::load(&data, frame.body(), &self.limits)?;
-            saved.compare(&self.directory, frame.body())
-        });
+        let result = frame
+            .read_verified(&mut self.input)
+            .and_then(|data| Directory::load(&data, frame.body(), &self.limits))
+            .and_then(|saved| {
+                let conflicts = saved.diff(&self.directory, frame.body())?;
+                Ok((saved, conflicts))
+            });
         self.directory_state = match result {
-            Ok(()) => DirectoryState::Verified,
+            Ok((saved, conflicts)) if conflicts.is_empty() => {
+                self.saved_directory_version = Some(saved.version());
+                DirectoryState::Verified
+            }
+            Ok((saved, conflicts)) => {
+                // The directory is well formed and locates every record, but
+                // some of its sampling grids contradict the batch bodies.
+                // Report each conflict at its directory position. Query
+                // delivery keeps using the body's grid: the observed entries
+                // rebuilt from verified frames remain the authority.
+                self.saved_directory_version = Some(saved.version());
+                let entries: Vec<_> = conflicts
+                    .iter()
+                    .map(|conflict| {
+                        let subject = match conflict.saved.kind {
+                            EntryKind::Batch =>
+                                format!("batch {}", conflict.batch),
+                            EntryKind::Group =>
+                                format!("batch {} group {}", conflict.batch, conflict.group),
+                            EntryKind::Baseline =>
+                                format!("baseline {}", conflict.batch),
+                        };
+                        Finding::new(
+                            Location::Entry(
+                                conflict.batch,
+                                conflict.group,
+                                conflict.index,
+                                conflict.entry_offset
+                            ),
+                            Fault::new(
+                                Code::Index,
+                                conflict.entry_offset,
+                                format!("directory grid for {subject} contradicts the body")
+                            )
+                        )
+                    })
+                    .collect();
+                self.findings.extend(entries);
+                DirectoryState::Conflicts(conflicts)
+            }
             Err(fault) => {
+                if let Some(version) = probe_directory_version(&mut self.input, frame) {
+                    self.saved_directory_version = Some(version);
+                }
                 self.findings.push(Finding::new(Location::Directory, fault.clone()));
                 DirectoryState::Rebuilt(fault)
             }
@@ -254,6 +334,16 @@ impl<R: Read + Seek> Archive<R> {
 
     pub fn directory_state(&self) -> &DirectoryState {
         &self.directory_state
+    }
+
+    /// Version of the directory physically stored in the archive, when its
+    /// frame could be parsed. A missing or untrusted directory reports `None`.
+    pub fn saved_directory_version(&self) -> Option<DirectoryVersion> {
+        self.saved_directory_version
+    }
+
+    pub fn directory_conflicts(&self) -> &[GridConflict] {
+        self.directory_state.conflicts().unwrap_or_default()
     }
 
     pub fn findings(&self) -> &[Finding] {
@@ -325,4 +415,13 @@ impl<R: Read + Seek> Archive<R> {
         }
         uses
     }
+}
+
+fn probe_directory_version<R: Read + Seek>(
+    input: &mut R,
+    frame: Frame
+) -> Option<DirectoryVersion> {
+    let mut header = [0; 2];
+    frame.read(input, 0, &mut header).ok()?;
+    DirectoryVersion::from_number(u16::from_le_bytes(header))
 }

@@ -1,6 +1,6 @@
 use super::display::{ difference, finding, line, maybe, row, tally };
 use maskparcel::bits::{ Code, Fault, Limits, Result };
-use maskparcel::index::{ import, Archive, Finding, Location, QueryOptions };
+use maskparcel::index::{ import, Archive, DirectoryVersion, Finding, Location, QueryOptions };
 use maskparcel::verify::{
     atomic_output,
     audit,
@@ -60,10 +60,30 @@ pub fn reindex(input: &str, output: &str, limits: &Limits) -> Result<u8> {
     line(
         &mut io::stdout().lock(),
         format_args!(
-            "reindexed\tretained-bytes={}\tretained-frames={}\tentries={}\tarchive-bytes={}",
+            "reindexed\tretained-bytes={}\tretained-frames={}\tentries={}\tversion={}\tarchive-bytes={}",
             report.retained_bytes,
             report.retained_frames,
             report.directory_entries,
+            report.directory_version,
+            report.archive_bytes
+        )
+    )?;
+    Ok(0)
+}
+
+pub fn upgrade(input: &str, output: &str, limits: &Limits) -> Result<u8> {
+    let mut archive = open_archive(input, limits)?;
+    let report = atomic_output(Path::new(output), |out|
+        maskparcel::verify::upgrade(&mut archive, out)
+    )?;
+    line(
+        &mut io::stdout().lock(),
+        format_args!(
+            "upgraded\tretained-bytes={}\tretained-frames={}\tentries={}\tversion={}\tarchive-bytes={}",
+            report.retained_bytes,
+            report.retained_frames,
+            report.directory_entries,
+            report.directory_version,
             report.archive_bytes
         )
     )?;
@@ -101,6 +121,26 @@ pub fn check(input: &str, details: usize, limits: &Limits) -> Result<u8> {
     )?;
     let [p, s, d, o] = tally(stats.quality);
     line(&mut out, format_args!("quality\tpresent={p}\tsensor={s}\tdropped={d}\tsuppressed={o}"))?;
+    let conflicts = audit
+        .findings
+        .iter()
+        .filter(|finding| matches!(finding.location, Location::Entry(..)))
+        .count();
+    line(
+        &mut out,
+        format_args!(
+            "directory\tversion={}\tconflicts={conflicts}",
+            audit.saved_directory_version.map_or(0, DirectoryVersion::number)
+        )
+    )?;
+    for item in &audit.findings {
+        if let Location::Entry(number, group, index, offset) = item.location {
+            line(
+                &mut out,
+                format_args!("grid-conflict\t{number}\t{group}\t{index}\t{offset}")
+            )?;
+        }
+    }
     for item in audit.findings.iter().take(details) {
         finding(&mut out, item)?;
     }
@@ -117,9 +157,10 @@ pub fn manifest(input: &str, entries: bool, limits: &Limits) -> Result<u8> {
     line(
         &mut out,
         format_args!(
-            "archive\tbytes={}\ttrusted-bytes={extent}\tdata-frames={frames}\tdirectory={}",
+            "archive\tbytes={}\ttrusted-bytes={extent}\tdata-frames={frames}\tdirectory={}\tversion={}",
             archive.archived_bytes(),
-            archive.directory_state().label()
+            archive.directory_state().label(),
+            archive.saved_directory_version().map_or(0, DirectoryVersion::number)
         )
     )?;
     for sensor in archive.catalog().sensors() {
@@ -142,17 +183,29 @@ pub fn manifest(input: &str, entries: bool, limits: &Limits) -> Result<u8> {
         )?;
     }
     if entries {
-        for entry in archive.directory().entries() {
+        let width = archive
+            .saved_directory_version()
+            .unwrap_or(DirectoryVersion::V2)
+            .entry_bytes() as u64;
+        for (index, entry) in archive.directory().entries().iter().enumerate() {
+            let at = archive
+                .directory_frame()
+                .map(|frame| frame.body() + 8 + (index as u64) * width)
+                .unwrap_or(0);
             line(
                 &mut out,
                 format_args!(
-                    "entry\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    "entry\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    index,
+                    at,
                     entry.kind.label(),
                     entry.id,
                     entry.group,
                     entry.location,
                     entry.from,
                     entry.until,
+                    entry.step,
+                    entry.ticks,
                     entry.reference
                 )
             )?;

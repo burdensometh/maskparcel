@@ -1,6 +1,6 @@
 use super::audit;
 use crate::bits::{ cap, write_frame, Code, Fault, FrameKind, Result };
-use crate::index::{ Archive, EntryKind };
+use crate::index::{ Archive, DirectoryVersion, EntryKind };
 use crate::mask::{ Codec, Preference };
 use crate::parcel::{ write_text, GroupInput, TextEvent };
 use std::io::{ self, Read, Seek, SeekFrom, Write };
@@ -10,12 +10,18 @@ pub struct ReindexReport {
     pub retained_bytes: u64,
     pub retained_frames: u32,
     pub directory_entries: usize,
+    pub directory_version: u16,
+    /// True when the replacement directory was produced by upgrading to the
+    /// sampling-grid version instead of preserving the archive's version.
+    pub upgraded: bool,
     pub archive_bytes: u64,
 }
 
-pub fn reindex<R: Read + Seek, W: Write>(
+fn write_replacement<R: Read + Seek, W: Write>(
     archive: &mut Archive<R>,
-    output: &mut W
+    output: &mut W,
+    version: DirectoryVersion,
+    upgraded: bool
 ) -> Result<ReindexReport> {
     let evidence = audit(archive);
     if !evidence.data_is_healthy() {
@@ -28,7 +34,11 @@ pub fn reindex<R: Read + Seek, W: Write>(
         );
     }
     let (retained_bytes, retained_frames) = archive.trusted_extent();
-    let bytes = archive.directory().save(archive.limits())?;
+    // The observed directory is rebuilt from verified frames, so every entry
+    // already carries the body's real sampling grid.
+    let mut directory = archive.directory().clone();
+    directory.set_version(version);
+    let bytes = directory.save(archive.limits())?;
     let sequence = retained_frames
         .checked_add(1)
         .ok_or_else(|| Fault::new(Code::Limit, retained_bytes, "directory sequence overflow"))?;
@@ -55,9 +65,37 @@ pub fn reindex<R: Read + Seek, W: Write>(
     Ok(ReindexReport {
         retained_bytes,
         retained_frames,
-        directory_entries: archive.directory().entries().len(),
+        directory_entries: directory.entries().len(),
+        directory_version: version.number(),
+        upgraded,
         archive_bytes: frame.next(),
     })
+}
+
+/// Recreates a missing or invalid directory behind healthy data, preserving the
+/// directory layout the archive was written with. A V1 archive stays V1 and a
+/// V2 archive keeps its sampling grids.
+pub fn reindex<R: Read + Seek, W: Write>(
+    archive: &mut Archive<R>,
+    output: &mut W
+) -> Result<ReindexReport> {
+    // Preserve the original layout. When the directory frame is entirely
+    // absent its version cannot be read, so fall back to V1: every archive
+    // written before sampling grids existed had a V1 footer, and `upgrade`
+    // is the explicit opt-in for moving to V2.
+    let version = archive
+        .saved_directory_version()
+        .unwrap_or(DirectoryVersion::V1);
+    write_replacement(archive, output, version, false)
+}
+
+/// Replaces a directory with a V2 directory that records each batch's sampling
+/// grid, so V1 archives can be moved forward without touching any batch body.
+pub fn upgrade<R: Read + Seek, W: Write>(
+    archive: &mut Archive<R>,
+    output: &mut W
+) -> Result<ReindexReport> {
+    write_replacement(archive, output, DirectoryVersion::V2, true)
 }
 
 pub fn unpack<R: Read + Seek, W: Write>(
@@ -66,7 +104,11 @@ pub fn unpack<R: Read + Seek, W: Write>(
     keep_references: bool
 ) -> Result<()> {
     let evidence = audit(archive);
-    if let Some(finding) = evidence.findings.first() {
+    if let Some(finding) = evidence
+        .findings
+        .iter()
+        .find(|finding| !finding.location.is_directory_level())
+    {
         return Err(finding.fault.clone());
     }
     write_text(output, &TextEvent::Catalog(archive.catalog().clone()))?;

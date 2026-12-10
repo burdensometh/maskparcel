@@ -11,6 +11,7 @@ MaskParcel archive engine
   maskparcel [limits] pack INPUT OUTPUT
   maskparcel [limits] unpack ARCHIVE OUTPUT [--flatten]
   maskparcel [limits] reindex ARCHIVE OUTPUT
+  maskparcel [limits] upgrade ARCHIVE OUTPUT
   maskparcel [limits] check ARCHIVE [--details N]
   maskparcel [limits] manifest ARCHIVE [--entries]
   maskparcel [limits] footprint ARCHIVE
@@ -48,6 +49,10 @@ pub enum Command {
         keep: bool,
     },
     Reindex {
+        input: String,
+        output: String,
+    },
+    Upgrade {
         input: String,
         output: String,
     },
@@ -217,6 +222,11 @@ pub fn parse(values: &[String]) -> Result<Options> {
             },
         "reindex" =>
             Command::Reindex {
+                input: archive_path(&mut args, "archive input")?,
+                output: archive_path(&mut args, "archive output")?,
+            },
+        "upgrade" =>
+            Command::Upgrade {
                 input: archive_path(&mut args, "archive input")?,
                 output: archive_path(&mut args, "archive output")?,
             },

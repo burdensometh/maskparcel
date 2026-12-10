@@ -54,10 +54,12 @@ Quality ordinals are 0 present, 1 sensor missing, 2 dropped and 3 suppressed.
 
 ## Directory
 
-The V1 directory body starts with u16 version 1, u16 zero and u32 entry count. Each 36-byte row contains u8 type, one zero byte, u16 group, u32 number, u64 address, i64 start, i64 exclusive end and u32 reference. Entry order follows physical frame order, with groups following their batch entry in group order.
+The directory body starts with u16 version, u16 zero and u32 entry count. Version 1 uses 36-byte rows; version 2 uses 48-byte rows that append u32 step, u32 sampled tick count and u32 zero to every row. Entry order follows physical frame order, with groups following their batch entry in group order. A new archive writes version 2.
 
-- Type 1 names a baseline frame and its group. Time and reference fields are zero.
-- Type 2 names a batch frame. Group and reference are zero, and time fields match the grid.
-- Type 3 names a group payload address and repeats the parent batch number and time fields. It includes the group number and optional baseline number.
+- Type 1 names a baseline frame and its group. Time, grid and reference fields are zero.
+- Type 2 names a batch frame. Group and reference are zero. Version 2 records the batch's start, step and tick count, and its exclusive end equals `start + step * ticks`.
+- Type 3 names a group payload address and repeats the parent batch number, time and grid. It includes the group number and optional baseline number.
 
-Opening an archive compares saved entries with verified physical coordinates and builds a range index from the observed batches. Query planning finds overlapping batch intervals, then uses the discrete grid to identify the sampled ticks in the requested window. Referenced and independent groups keep separate payload and result boundaries.
+The version-2 grid is what makes a sparse batch legible without reading its body: a batch whose envelope overlaps a query window may still contain no sampled instant inside the window. The directory states the actual tick spacing so this is visible up front.
+
+Opening an archive compares saved entries with verified physical coordinates and builds a range index from the observed batches. A version-1 directory still verifies against the bodies using the recorded envelope times; it simply does not state the grid, and `reindex` can restore it in the same version while `upgrade` moves it to version 2. When a version-2 directory is otherwise sound but a row's grid contradicts a batch body, the conflict is reported for that entry (batch, group and row position) and the body's grid stays authoritative for delivery. Query planning finds overlapping batch intervals, then uses the discrete grid to identify the sampled ticks in the requested window. Referenced and independent groups keep separate payload and result boundaries.

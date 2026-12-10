@@ -1,6 +1,6 @@
 use crate::baseline::Reference;
 use crate::bits::{ Code, Fault };
-use crate::index::{ Archive, DirectoryState, Finding, Location };
+use crate::index::{ Archive, DirectoryState, DirectoryVersion, Finding, Location };
 use crate::mask::Tally;
 use crate::parcel::{ Batch, DecodeWork, DecodedGroup };
 use std::collections::BTreeMap;
@@ -24,6 +24,7 @@ pub struct AuditStats {
 #[derive(Clone, Debug)]
 pub struct Audit {
     pub directory: DirectoryState,
+    pub saved_directory_version: Option<DirectoryVersion>,
     pub scan_halted: bool,
     pub stats: AuditStats,
     pub baseline_uses: BTreeMap<u32, Vec<(u32, u16)>>,
@@ -35,9 +36,20 @@ impl Audit {
         self.findings.is_empty() && !self.scan_halted
     }
 
+    /// True when all archived data verifies. Directory-level findings, such as
+    /// a sampling-grid conflict or a rebuildable directory, are tolerated.
     pub fn data_is_healthy(&self) -> bool {
         !self.scan_halted &&
-            self.findings.iter().all(|finding| finding.location == Location::Directory)
+            self.findings.iter().all(|finding| finding.location.is_directory_level())
+    }
+
+    /// Findings caused by a directory grid contradicting a batch body. Each
+    /// identifies its group and the directory row that disagrees.
+    pub fn grid_conflicts(&self) -> Vec<&Finding> {
+        self.findings
+            .iter()
+            .filter(|finding| matches!(finding.location, Location::Entry(..)))
+            .collect()
     }
 }
 
@@ -169,6 +181,7 @@ pub fn audit<R: Read + Seek>(archive: &mut Archive<R>) -> Audit {
     findings.sort_by_key(|finding| (finding.fault.offset, finding.location));
     Audit {
         directory: archive.directory_state().clone(),
+        saved_directory_version: archive.saved_directory_version(),
         scan_halted: archive.scan_halted(),
         stats,
         baseline_uses,
